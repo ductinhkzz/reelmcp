@@ -1,0 +1,48 @@
+{
+  "name": "@ghost-alpha/mcp-replay",
+  "version": "0.1.0",
+  "description": "CLI for deterministic record, replay, chaos testing, and zero-leak canary verification of MCP servers and AI agent tool calls",
+  "keywords": [
+    "ai-agents",
+    "chaos-testing",
+    "cli",
+    "mcp",
+    "mcp-replay",
+    "model-context-protocol"
+  ],
+  "homepage": "https://github.com/ductinhkzz/mcp-replay#readme",
+  "bugs": {
+    "url": "https://github.com/ductinhkzz/mcp-replay/issues"
+  },
+  "license": "MIT",
+  "author": "Ghost Alpha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ductinhkzz/mcp-replay.git",
+    "directory": "apps/cli"
+  },
+  "bin": {
+    "mcp-replay": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ghost-alpha/mcp-replay-contracts": "workspace:*",
+    "@ghost-alpha/mcp-replay-core": "workspace:*",
+    "@ghost-alpha/mcp-replay-transports": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

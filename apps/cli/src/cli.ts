@@ -1,0 +1,92 @@
+#!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { runDiffCommand } from './commands/diff.js';
+import { runRecordCommand } from './commands/record.js';
+import { runReplayCommand } from './commands/replay.js';
+import { runStudioCommand } from './commands/studio.js';
+import { runVerifyCommand } from './commands/verify.js';
+import type { IoStreams } from './io.js';
+import { readCliVersion } from './version.js';
+
+function usageText(): string {
+  return [
+    'mcp-replay — Deterministic Record, Replay, Chaos & Verification Harness for MCP',
+    '',
+    'Usage:',
+    '  mcp-replay record --out <tape.json> [--secret-env ENV] [--zero-telemetry] -- <cmd> [args...]',
+    '  mcp-replay record --out <tape.json> --upstream <http://...> [--port 0]',
+    '  mcp-replay replay --tape <tape.json> [--transport stdio|http] [--match canonical-args|exact|sequence|fuzzy-subset] [--chaos-config chaos.json]',
+    '  mcp-replay verify --tape <tape.json> [--canary <secret>...] [--json]',
+    '  mcp-replay diff --base <old.tape.json> --candidate <new.tape.json> [--format text|json|markdown]',
+    '  mcp-replay studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]',
+    '  mcp-replay --version | --help',
+    '',
+  ].join('\n');
+}
+
+export async function runCli(
+  argv: readonly string[],
+  io: IoStreams = { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr },
+  signal: AbortSignal = new AbortController().signal,
+): Promise<number> {
+  const cmd = argv[0];
+  if (cmd === undefined || cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    io.stdout.write(usageText());
+    return 0;
+  }
+  if (cmd === '--version' || cmd === '-v' || cmd === 'version') {
+    io.stdout.write(`${readCliVersion()}\n`);
+    return 0;
+  }
+
+  try {
+    switch (cmd) {
+      case 'record':
+        return await runRecordCommand(argv.slice(1), io, signal);
+      case 'replay':
+        return await runReplayCommand(argv.slice(1), io, signal);
+      case 'verify':
+        return await runVerifyCommand(argv.slice(1), io, signal);
+      case 'diff':
+        return await runDiffCommand(argv.slice(1), io, signal);
+      case 'studio':
+        return await runStudioCommand(argv.slice(1), io, signal);
+      default:
+        io.stderr.write(`Unknown command "${cmd}". Run "mcp-replay --help" for usage.\n`);
+        return 1;
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    io.stderr.write(`Error: ${message}\n`);
+    return 1;
+  }
+}
+
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined || entry.length === 0) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entry)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectExecution()) {
+  const controller = new AbortController();
+  const handleSignal = (): void => {
+    controller.abort();
+  };
+  process.once('SIGINT', handleSignal);
+  process.once('SIGTERM', handleSignal);
+
+  runCli(process.argv.slice(2), undefined, controller.signal)
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err: unknown) => {
+      process.stderr.write(`Fatal: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 1;
+    });
+}

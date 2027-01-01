@@ -1,0 +1,23 @@
+node_modules/
+dist/
+apps/studio/dist-demo/
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local & AI working artifacts
+.local/
+*.local.*
+.gemini/
+.claude/*.local.*
+.cursor/
+scratch/
+*.mcp-tape.local.json
+
+# OS metadata
+.DS_Store
+Thumbs.db

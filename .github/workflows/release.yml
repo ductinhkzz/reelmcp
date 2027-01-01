@@ -1,0 +1,215 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, pack, and smoke-test without publishing to npm or GitHub Releases
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, Publish (OIDC) & Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Verify npm supports Trusted Publishing (OIDC)
+        run: |
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            const version = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [major = 0, minor = 0, patch = 0] = version.split(".").map(Number);
+            const ok =
+              major > 11 ||
+              (major === 11 && minor > 5) ||
+              (major === 11 && minor === 5 && patch >= 1);
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for OIDC Trusted Publishing (got ${version})`);
+              process.exit(1);
+            }
+            console.log(`npm ${version} satisfies Trusted Publishing requirement.`);
+          '
+
+      - name: Verify tag and workspace versions match
+        run: |
+          node --input-type=module -e '
+            import { appendFileSync, readFileSync } from "node:fs";
+            const manifests = [
+              "packages/contracts/package.json",
+              "packages/core/package.json",
+              "packages/transports/package.json",
+              "apps/cli/package.json",
+            ];
+            const versions = new Map(
+              manifests.map((path) => [path, JSON.parse(readFileSync(path, "utf8")).version]),
+            );
+            const uniqueVersions = new Set(versions.values());
+            if (uniqueVersions.size !== 1) {
+              console.error("Publishable package versions are out of sync:", Object.fromEntries(versions));
+              process.exit(1);
+            }
+            const [pkgVersion] = uniqueVersions;
+            if (typeof pkgVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(pkgVersion)) {
+              console.error(`Invalid release version: ${String(pkgVersion)}`);
+              process.exit(1);
+            }
+            if (process.env.GITHUB_EVENT_NAME === "push") {
+              const refName = process.env.GITHUB_REF_NAME ?? "";
+              if (!refName.startsWith("v") || refName.slice(1) !== pkgVersion) {
+                console.error(`Tag "${refName}" does not match package.json version "${pkgVersion}".`);
+                process.exit(1);
+              }
+            }
+            appendFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${pkgVersion}\n`);
+            console.log(`Verified release version: ${pkgVersion}`);
+          '
+
+      - name: Install dependencies and run full quality gate
+        run: pnpm install --frozen-lockfile && pnpm check
+
+      - name: Pack all publishable packages in topological order
+        run: |
+          set -euo pipefail
+          TAR_DIR="$RUNNER_TEMP/release-tarballs"
+          rm -rf "$TAR_DIR"
+          mkdir -p "$TAR_DIR"
+
+          pnpm --filter @ghost-alpha/mcp-replay-contracts pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/mcp-replay-core pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/mcp-replay-transports pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/mcp-replay pack --pack-destination "$TAR_DIR"
+
+          for tgz in \
+            "$TAR_DIR/ghost-alpha-mcp-replay-contracts-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-mcp-replay-core-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-mcp-replay-transports-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz"; do
+            test -f "$tgz"
+            entries="$(tar -tzf "$tgz")"
+            grep -qx 'package/README.md' <<<"$entries"
+            grep -qx 'package/LICENSE' <<<"$entries"
+            pkg_json="$(tar -xOzf "$tgz" package/package.json)"
+            if grep -q '"workspace:' <<<"$pkg_json"; then
+              echo "ERROR: unresolved workspace: protocol found in $tgz"
+              exit 1
+            fi
+          done
+          cli_entries="$(tar -tzf "$TAR_DIR/ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz")"
+          grep -qx 'package/dist/studio-ui/index.html' <<<"$cli_entries"
+
+      - name: Smoke-test packed tarballs in isolated consumer
+        run: |
+          set -euo pipefail
+          TAR_DIR="$RUNNER_TEMP/release-tarballs"
+          SMOKE="$RUNNER_TEMP/smoke-consumer"
+          rm -rf "$SMOKE"
+          mkdir -p "$SMOKE"
+          cd "$SMOKE"
+
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund \
+            "$TAR_DIR/ghost-alpha-mcp-replay-contracts-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-mcp-replay-core-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-mcp-replay-transports-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz" >/dev/null
+
+          BIN="./node_modules/.bin/mcp-replay"
+          BIN_VER="$("$BIN" --version)"
+          test "$BIN_VER" = "$RELEASE_VERSION"
+          "$BIN" --help >/dev/null
+
+      - name: Publish packages to npm (OIDC Trusted Publishing)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAR_DIR="$RUNNER_TEMP/release-tarballs"
+          PACKAGES=(
+            "@ghost-alpha/mcp-replay-contracts:ghost-alpha-mcp-replay-contracts-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/mcp-replay-core:ghost-alpha-mcp-replay-core-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/mcp-replay-transports:ghost-alpha-mcp-replay-transports-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/mcp-replay:ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz"
+          )
+
+          for entry in "${PACKAGES[@]}"; do
+            pkg="${entry%%:*}"
+            file="${entry##*:}"
+            if npm view "${pkg}@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+              echo "Skipping ${pkg}@${RELEASE_VERSION} (already published on npm)."
+            else
+              echo "Publishing ${pkg}@${RELEASE_VERSION} with OIDC provenance..."
+              npm publish "$TAR_DIR/$file" --provenance --access public
+            fi
+          done
+
+      - name: Create or update GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAR_DIR="$RUNNER_TEMP/release-tarballs"
+          CLI_TGZ="ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          (cd "$TAR_DIR" && sha256sum "$CLI_TGZ" > SHA256SUMS.txt)
+
+          HAS_NOTES="$(node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const version = process.env.RELEASE_VERSION;
+            const changelog = readFileSync("CHANGELOG.md", "utf8");
+            const escaped = version.replaceAll(".", "\\.");
+            const headingRe = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n`, "m");
+            const match = headingRe.exec(changelog);
+            if (!match) {
+              console.log("false");
+              process.exit(0);
+            }
+            const rest = changelog.slice(match.index + match[0].length);
+            const nextIdx = rest.search(/^## \[/m);
+            const body = (nextIdx === -1 ? rest : rest.slice(0, nextIdx)).trim();
+            if (!body) {
+              console.log("false");
+              process.exit(0);
+            }
+            writeFileSync(process.argv[1], body + "\n", "utf8");
+            console.log("true");
+          ' "$NOTES_FILE")"
+
+          TAG="v${RELEASE_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TAR_DIR/$CLI_TGZ" "$TAR_DIR/SHA256SUMS.txt" --clobber
+          elif [ "$HAS_NOTES" = "true" ]; then
+            gh release create "$TAG" "$TAR_DIR/$CLI_TGZ" "$TAR_DIR/SHA256SUMS.txt" \
+              --title "$TAG" \
+              --latest \
+              --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$TAR_DIR/$CLI_TGZ" "$TAR_DIR/SHA256SUMS.txt" \
+              --title "$TAG" \
+              --latest \
+              --generate-notes
+          fi

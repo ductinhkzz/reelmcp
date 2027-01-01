@@ -1,0 +1,48 @@
+{
+  "name": "@ghost-alpha/mcp-replay-core",
+  "version": "0.1.0",
+  "description": "Pure browser-portable domain core for mcp-replay: RFC-8785 canonical JSON, SHA-256 tape digests, and bounded NDJSON / Content-Length wire framing",
+  "keywords": [
+    "canonical-json",
+    "json-rpc",
+    "mcp",
+    "mcp-replay",
+    "wire-framing"
+  ],
+  "homepage": "https://github.com/ductinhkzz/mcp-replay#readme",
+  "bugs": {
+    "url": "https://github.com/ductinhkzz/mcp-replay/issues"
+  },
+  "license": "MIT",
+  "author": "Ghost Alpha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ductinhkzz/mcp-replay.git",
+    "directory": "packages/core"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ghost-alpha/mcp-replay-contracts": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

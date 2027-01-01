@@ -1,0 +1,49 @@
+{
+  "name": "@ghost-alpha/mcp-replay-transports",
+  "version": "0.1.0",
+  "description": "Node.js adapters for mcp-replay: node:crypto PRF, system clock, and atomic 0o600 .mcp-tape.json store",
+  "keywords": [
+    "mcp",
+    "mcp-replay",
+    "stdio",
+    "streamable-http",
+    "transports"
+  ],
+  "homepage": "https://github.com/ductinhkzz/mcp-replay#readme",
+  "bugs": {
+    "url": "https://github.com/ductinhkzz/mcp-replay/issues"
+  },
+  "license": "MIT",
+  "author": "Ghost Alpha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ductinhkzz/mcp-replay.git",
+    "directory": "packages/transports"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ghost-alpha/mcp-replay-contracts": "workspace:*",
+    "@ghost-alpha/mcp-replay-core": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

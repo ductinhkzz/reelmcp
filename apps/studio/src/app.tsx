@@ -1,0 +1,105 @@
+import { useEffect, useState } from 'react';
+import { Loader2, LockKeyhole, ShieldAlert } from 'lucide-react';
+import type { VerifyReport } from '@ghost-alpha/mcp-replay-contracts';
+import { ChaosSandboxPanel } from '@/components/chaos-sandbox-panel';
+import { DemoBanner } from '@/components/demo-banner';
+import { HeaderBar, type StudioTab } from '@/components/header-bar';
+import { SchemaDiffPanel } from '@/components/schema-diff-panel';
+import { WaterfallPanel } from '@/components/waterfall-panel';
+import {
+  IS_DEMO_MODE,
+  bootstrapSessionToken,
+  fetchSession,
+  simulateChaos,
+  verifyCanaries,
+} from '@/lib/api';
+import type { StudioSessionPayload } from '@/lib/demo-engine';
+
+export function App() {
+  const [tokenReady] = useState(() => bootstrapSessionToken() !== null);
+  const [session, setSession] = useState<StudioSessionPayload | null>(null);
+  const [verifyReport, setVerifyReport] = useState<VerifyReport | null>(null);
+  const [activeTab, setActiveTab] = useState<StudioTab>('waterfall');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(tokenReady);
+
+  useEffect(() => {
+    if (!tokenReady) return;
+    void fetchSession()
+      .then((data) => {
+        setSession(data);
+        setVerifyReport(data.verifyReport);
+      })
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setLoading(false));
+  }, [tokenReady]);
+
+  const handleRunVerify = async (canaries: readonly string[]): Promise<void> => {
+    const next = await verifyCanaries(canaries);
+    setVerifyReport(next);
+  };
+
+  if (!tokenReady) {
+    return (
+      <div className="flex h-full items-center justify-center bg-zinc-950 p-6">
+        <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900 p-6 text-center">
+          <LockKeyhole className="size-8 text-amber-400" />
+          <h1 className="text-base font-semibold">Session Token Missing</h1>
+          <p className="text-xs text-zinc-400">
+            Open the exact URL printed by <code className="font-mono">mcp-replay studio</code>{' '}
+            including the <code className="font-mono">#token=...</code> fragment.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-400">
+        <Loader2 className="mr-2 size-4 animate-spin" />
+        Loading MCP Replay Studio...
+      </div>
+    );
+  }
+
+  if (error !== null || session === null || verifyReport === null) {
+    return (
+      <div className="flex h-full items-center justify-center bg-zinc-950 p-6">
+        <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-rose-500/40 bg-zinc-900 p-6 text-center">
+          <ShieldAlert className="size-8 text-rose-400" />
+          <h1 className="text-base font-semibold">Failed to Load Studio</h1>
+          <p className="text-xs text-zinc-400">{error ?? 'Unknown error'}</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
+      <HeaderBar
+        serverName={session.tape.session.serverInfo.name}
+        serverVersion={session.tape.session.serverInfo.version}
+        entryCount={session.tape.session.entries.filter((e) => e.kind === 'exchange').length}
+        redactedCount={session.tape.session.redaction.redactedCount}
+        breakingCount={session.diffReport?.breakingCount ?? 0}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+      />
+      {IS_DEMO_MODE && <DemoBanner />}
+      <main className="flex min-h-0 flex-1 flex-col">
+        {activeTab === 'waterfall' && (
+          <WaterfallPanel
+            tape={session.tape}
+            verifyReport={verifyReport}
+            onRunVerify={handleRunVerify}
+          />
+        )}
+        {activeTab === 'diff' && <SchemaDiffPanel report={session.diffReport} />}
+        {activeTab === 'chaos' && <ChaosSandboxPanel onSimulate={simulateChaos} />}
+      </main>
+    </div>
+  );
+}

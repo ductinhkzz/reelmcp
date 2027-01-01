@@ -1,0 +1,171 @@
+name: 'MCP Replay Verify & Diff'
+description: 'Verify zero secret/canary leaks in MCP tapes and catch breaking JSON Schema changes in CI using @ghost-alpha/mcp-replay.'
+author: 'Ghost Alpha'
+
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  version:
+    description: 'Published @ghost-alpha/mcp-replay npm version to execute.'
+    required: false
+    default: '0.1.0'
+  command:
+    description: 'Mode: "verify", "diff", or "verify-and-diff".'
+    required: false
+    default: 'verify'
+  tape:
+    description: 'Path to the candidate .mcp-tape.json cassette.'
+    required: true
+  base-tape:
+    description: 'Path to the baseline .mcp-tape.json cassette (required for diff modes).'
+    required: false
+    default: ''
+  canaries:
+    description: 'Newline-separated list of plaintext canary secrets that must never appear.'
+    required: false
+    default: ''
+  fail-on-breaking:
+    description: 'Fail the workflow if breaking MCP schema changes are detected ("true" or "false").'
+    required: false
+    default: 'true'
+  summary:
+    description: 'Write Markdown diff report to GITHUB_STEP_SUMMARY ("true" or "false").'
+    required: false
+    default: 'true'
+
+outputs:
+  passed:
+    description: 'Whether tape verification passed ("true" or "false").'
+    value: ${{ steps.run.outputs.passed }}
+  has-breaking:
+    description: 'Whether breaking schema changes were detected ("true" or "false").'
+    value: ${{ steps.run.outputs.has_breaking }}
+  breaking-count:
+    description: 'Count of breaking schema changes.'
+    value: ${{ steps.run.outputs.breaking_count }}
+  digest:
+    description: 'Computed SHA-256 tape digest.'
+    value: ${{ steps.run.outputs.digest }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run MCP Replay CLI
+      id: run
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_TAPE: ${{ inputs.tape }}
+        INPUT_BASE_TAPE: ${{ inputs.base-tape }}
+        INPUT_CANARIES: ${{ inputs.canaries }}
+        INPUT_FAIL_ON_BREAKING: ${{ inputs.fail-on-breaking }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+      run: |
+        node --input-type=module -e '
+          import { spawnSync } from "node:child_process";
+          import { randomBytes } from "node:crypto";
+          import { appendFileSync } from "node:fs";
+          import { resolve } from "node:path";
+
+          const version = (process.env.INPUT_VERSION ?? "0.1.0").trim();
+          const command = (process.env.INPUT_COMMAND ?? "verify").trim();
+          const tape = resolve((process.env.INPUT_TAPE ?? "").trim());
+          const baseTapeRaw = (process.env.INPUT_BASE_TAPE ?? "").trim();
+          const failOnBreaking = (process.env.INPUT_FAIL_ON_BREAKING ?? "true").trim() === "true";
+          const writeSummary = (process.env.INPUT_SUMMARY ?? "true").trim() === "true";
+          const canaries = (process.env.INPUT_CANARIES ?? "")
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0);
+
+          if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+            throw new Error(`Invalid mcp-replay version input: ${version}`);
+          }
+
+          const validCommands = new Map([
+            ["verify", "verify"],
+            ["diff", "diff"],
+            ["verify-and-diff", "verify-and-diff"],
+          ]);
+          if (validCommands.get(command) === undefined) {
+            throw new Error(`Unsupported command "${command}". Expected verify, diff, or verify-and-diff.`);
+          }
+
+          const pkgSpec = `@ghost-alpha/mcp-replay@${version}`;
+          const githubOutput = process.env.GITHUB_OUTPUT;
+          const writeOutput = (name, rawValue) => {
+            if (!githubOutput) return;
+            const value = String(rawValue);
+            let delimiter = `EOF_${randomBytes(16).toString("hex")}`;
+            while (value.includes(delimiter)) {
+              delimiter = `EOF_${randomBytes(16).toString("hex")}`;
+            }
+            appendFileSync(githubOutput, `${name}<<${delimiter}\n${value}\n${delimiter}\n`);
+          };
+
+          let verifyPassed = true;
+          let digest = "";
+          let hasBreaking = false;
+          let breakingCount = 0;
+
+          if (command === "verify" || command === "verify-and-diff") {
+            const args = ["--yes", pkgSpec, "verify", "--tape", tape, "--json"];
+            for (const canary of canaries) {
+              args.push("--canary", canary);
+            }
+            const res = spawnSync("npx", args, { encoding: "utf8" });
+            if (res.error) throw res.error;
+            if (res.status !== 0 && res.stdout.trim().length === 0) {
+              console.error(res.stderr || `mcp-replay verify exited with status ${String(res.status)}`);
+              process.exit(res.status ?? 1);
+            }
+            const report = JSON.parse(res.stdout);
+            verifyPassed = Boolean(report.passed);
+            digest = String(report.actualDigest ?? "");
+            if (!verifyPassed) {
+              console.error(res.stdout);
+            }
+          }
+
+          if (command === "diff" || command === "verify-and-diff") {
+            if (!baseTapeRaw) {
+              throw new Error("Input \"base-tape\" is required when running diff.");
+            }
+            const baseTape = resolve(baseTapeRaw);
+            const diffJsonRes = spawnSync(
+              "npx",
+              ["--yes", pkgSpec, "diff", "--base", baseTape, "--candidate", tape, "--format", "json", "--no-fail-on-breaking"],
+              { encoding: "utf8" },
+            );
+            if (diffJsonRes.error) throw diffJsonRes.error;
+            if (diffJsonRes.status !== 0) {
+              console.error(diffJsonRes.stderr);
+              process.exit(diffJsonRes.status ?? 1);
+            }
+            const diffReport = JSON.parse(diffJsonRes.stdout);
+            hasBreaking = Boolean(diffReport.hasBreaking);
+            breakingCount = Number(diffReport.breakingCount ?? 0);
+
+            if (writeSummary && process.env.GITHUB_STEP_SUMMARY) {
+              const mdRes = spawnSync(
+                "npx",
+                ["--yes", pkgSpec, "diff", "--base", baseTape, "--candidate", tape, "--format", "markdown", "--no-fail-on-breaking"],
+                { encoding: "utf8" },
+              );
+              if (mdRes.status === 0) {
+                appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${mdRes.stdout}\n`);
+              }
+            }
+          }
+
+          writeOutput("passed", verifyPassed);
+          writeOutput("digest", digest);
+          writeOutput("has_breaking", hasBreaking);
+          writeOutput("breaking_count", breakingCount);
+
+          if (!verifyPassed) process.exit(2);
+          if (failOnBreaking && hasBreaking) process.exit(3);
+        '

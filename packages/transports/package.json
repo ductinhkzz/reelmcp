@@ -1,6 +1,6 @@
 {
   "name": "@ghost-alpha/reelmcp-transports",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Node.js adapters for reelmcp: node:crypto PRF, system clock, and atomic 0o600 .mcp-tape.json store",
   "keywords": [
     "mcp",

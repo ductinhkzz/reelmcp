@@ -1,6 +1,6 @@
 {
   "name": "@ghost-alpha/reelmcp-contracts",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zod schemas, canonical cassette (.mcp-tape.json v1) types, and JSON-RPC 2.0 contracts for reelmcp",
   "keywords": [
     "contracts",

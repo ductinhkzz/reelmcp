@@ -1,6 +1,6 @@
 {
   "name": "reelmcp-monorepo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Local-first deterministic record, replay, JSON Schema diff, and chaos testing harness for MCP servers and AI agent tool calls",
   "license": "MIT",

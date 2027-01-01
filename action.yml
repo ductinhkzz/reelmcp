@@ -77,8 +77,8 @@ runs:
         node --input-type=module -e '
           import { spawnSync } from "node:child_process";
           import { randomBytes } from "node:crypto";
-          import { appendFileSync } from "node:fs";
-          import { resolve } from "node:path";
+          import { appendFileSync, existsSync } from "node:fs";
+          import { dirname, resolve } from "node:path";
 
           const version = (process.env.INPUT_VERSION ?? "0.1.0").trim();
           const command = (process.env.INPUT_COMMAND ?? "verify").trim();
@@ -89,7 +89,15 @@ runs:
           const maxTokenDeltaRaw = (process.env.INPUT_MAX_TOKEN_DELTA ?? "").trim();
           const writeSummary = (process.env.INPUT_SUMMARY ?? "true").trim() === "true";
           const canariesEnv = process.env.INPUT_CANARIES ?? "";
-          const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
+          // Invoke npx-cli.js directly via node on Windows to avoid CVE-2024-27980 EINVAL on .cmd files.
+          const winNpxCli = resolve(dirname(process.execPath), "node_modules/npm/bin/npx-cli.js");
+          const runNpx = (args, extraEnv) => {
+            const opts = { encoding: "utf8", env: extraEnv ? { ...process.env, ...extraEnv } : process.env };
+            if (process.platform === "win32" && existsSync(winNpxCli)) {
+              return spawnSync(process.execPath, [winNpxCli, ...args], opts);
+            }
+            return spawnSync("npx", args, opts);
+          };
 
           if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
             throw new Error(`Invalid reelmcp version input: ${version}`);
@@ -128,10 +136,7 @@ runs:
           if (command === "verify" || command === "verify-and-diff") {
             // Pass canaries via env var instead of argv so secrets stay off /proc/cmdline and leading "-" works.
             const args = ["--yes", pkgSpec, "verify", "--tape", tape, "--json"];
-            const res = spawnSync(npxCmd, args, {
-              encoding: "utf8",
-              env: { ...process.env, REELMCP_CANARIES: canariesEnv },
-            });
+            const res = runNpx(args, { REELMCP_CANARIES: canariesEnv });
             if (res.error) throw res.error;
             if (res.status !== 0 && res.stdout.trim().length === 0) {
               console.error(res.stderr || `reelmcp verify exited with status ${String(res.status)}`);
@@ -157,7 +162,7 @@ runs:
             if (strictDescriptions) {
               commonDiffArgs.push("--strict-descriptions");
             }
-            const diffJsonRes = spawnSync(npxCmd, [...commonDiffArgs, "--format", "json"], { encoding: "utf8" });
+            const diffJsonRes = runNpx([...commonDiffArgs, "--format", "json"]);
             if (diffJsonRes.error) throw diffJsonRes.error;
             if (diffJsonRes.status !== 0) {
               console.error(diffJsonRes.stderr);
@@ -168,9 +173,11 @@ runs:
             breakingCount = Number(diffReport.breakingCount ?? 0);
 
             if (writeSummary && process.env.GITHUB_STEP_SUMMARY) {
-              const mdRes = spawnSync(npxCmd, [...commonDiffArgs, "--format", "markdown"], { encoding: "utf8" });
+              const mdRes = runNpx([...commonDiffArgs, "--format", "markdown"]);
               if (mdRes.status === 0) {
                 appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${mdRes.stdout}\n`);
+              } else {
+                console.warn(`::warning::Failed to generate Markdown summary (exit ${String(mdRes.status)}): ${mdRes.stderr}`);
               }
             }
           }

@@ -1,0 +1,31 @@
+{
+  "seed": "ci-payments-42",
+  "rules": [
+    {
+      "id": "rate-limit-first",
+      "method": "tools/call",
+      "toolPattern": "billing_create_invoice",
+      "callIndices": [0],
+      "fault": {
+        "kind": "http_status",
+        "status": 429,
+        "retryAfterSec": 0,
+        "message": "Rate limited"
+      }
+    },
+    {
+      "id": "sse-trunc-first",
+      "method": "tools/call",
+      "toolPattern": "billing_lookup_customer",
+      "callIndices": [0],
+      "fault": { "kind": "stream_truncate", "emitCount": 1 }
+    },
+    {
+      "id": "tool-err-first",
+      "method": "tools/call",
+      "toolPattern": "billing_refund_invoice",
+      "callIndices": [0],
+      "fault": { "kind": "tool_error", "message": "Ledger temporarily unavailable" }
+    }
+  ]
+}

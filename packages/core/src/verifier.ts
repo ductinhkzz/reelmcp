@@ -117,21 +117,24 @@ export function verifyTape(
   if (scanSecrets || needles.length > 0) {
     const residualHits: ResidualSecretHit[] = [];
 
-    const checkText = (text: string, path: string): void => {
-      if (needles.length > 0) {
-        for (let i = 0; i < needles.length; i++) {
-          const needle = needles[i];
-          if (needle !== undefined && text.includes(needle.value)) {
-            canaryLeakCount += 1;
-            findings.push({
-              kind: 'canary_leak',
-              path,
-              encoding: needle.encoding,
-              message: `Found leaked canary value (${needle.encoding}-encoded)`,
-            });
-          }
+    const checkCanaries = (text: string, path: string): void => {
+      if (needles.length === 0) return;
+      for (let i = 0; i < needles.length; i++) {
+        const needle = needles[i];
+        if (needle !== undefined && text.includes(needle.value)) {
+          canaryLeakCount += 1;
+          findings.push({
+            kind: 'canary_leak',
+            path,
+            encoding: needle.encoding,
+            message: `Found leaked canary value (${needle.encoding}-encoded)`,
+          });
         }
       }
+    };
+
+    const checkText = (text: string, path: string): void => {
+      checkCanaries(text, path);
       if (scanSecrets) {
         scanStringForSecrets(text, path, residualHits);
       }
@@ -150,20 +153,7 @@ export function verifyTape(
 
       if (typeof node === 'string') {
         // Check raw string for canaries first (catches escaped/embedded tokens even if JSON parses).
-        if (needles.length > 0) {
-          for (let i = 0; i < needles.length; i++) {
-            const needle = needles[i];
-            if (needle !== undefined && node.includes(needle.value)) {
-              canaryLeakCount += 1;
-              findings.push({
-                kind: 'canary_leak',
-                path,
-                encoding: needle.encoding,
-                message: `Found leaked canary value (${needle.encoding}-encoded)`,
-              });
-            }
-          }
-        }
+        checkCanaries(node, path);
         const nested = tryParseJsonString(node);
         if (nested !== undefined) {
           stack.push({ node: nested, path: `${path}<json>` });

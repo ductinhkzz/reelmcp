@@ -1,54 +1,27 @@
 # ReelMCP Benchmarks
 
-Every figure below was measured directly by running `pnpm run bench` (`apps/cli/scripts/benchmark.mjs`). No extrapolated numbers.
+Measured with `pnpm run bench:check` on **Node v26.13.0 (`darwin-arm64`)**.
 
-## Environment
+## Latest Results (`--assert-budgets` enforced in CI)
 
-| Component     | Spec               |
-| :------------ | :----------------- |
-| **Runtime**   | Node.js `v26.13.0` |
-| **OS / Arch** | `darwin-arm64`     |
-| **CPU**       | Apple M1 Pro       |
+| Suite                             | Workload                                           |                      Measured                      |                       Throughput / Size                       |          CI Budget          |
+| :-------------------------------- | :------------------------------------------------- | :------------------------------------------------: | :-----------------------------------------------------------: | :-------------------------: |
+| **1. Schema Diff**                | 1,000 cyclic `$ref` MCP tools                      |                   **`25.09 ms`**                   |                      200 breaking caught                      |         `< 120 ms`          |
+| **2. Replay Matcher**             | 10,000 entries (isolated subprocess)               |     index **`3.69 ms`** / match **`12.87 ms`**     | **`777,255 matches/s`** · **`34.0 MB` heap** (`163.1 MB` RSS) | `< 150 ms` / `< 180 MB` RSS |
+| **3. Hostile ReDoS**              | 100 KB hostile `Bearer`/`jwt`/`postgres`/`sk-`     |                   **`7.58 ms`**                    |         **`2` matches** _(self-re-redaction fixed!)_          |         `< 120 ms`          |
+| **4. WireFramer**                 | 5,000 mixed NDJSON + `Content-Length` (64B chunks) |                   **`8.59 ms`**                    |              **`581,925 frames/s`** (`265.0 KB`)              |         `< 180 ms`          |
+| **5. Streaming Recorder & Store** | 5,000 progress notifications + 100 reqs            | record **`8.36 ms`** / pretty write **`27.58 ms`** |               single-pass `canonicalJsonPretty`               |         `< 200 ms`          |
+| **6. CLI Studio Bundle**          | Built JS asset (`apps/cli/dist/studio-ui`)         |                **`240.04 KB` raw**                 |             **`73.96 KB` gzip** · **`zodRefs=0`**             |        `<= 80 KB` gz        |
 
-## Reproduce
+## Red/Blue Team Optimization Deltas (v0.1.0 Initial → Hardened ReelMCP)
 
-```bash
-pnpm run bench
-```
+| Metric                                        |                Before                |                  After                   |                Delta                |
+| :-------------------------------------------- | :----------------------------------: | :--------------------------------------: | :---------------------------------: |
+| `WireFramer` (5,000 mixed frames, 64B chunks) |        `22.39 ms` (`223k/s`)         |         **`8.59 ms` (`582k/s`)**         | **2.6× faster** (`O(N^2)` → `O(N)`) |
+| `ReplayMatcher` index (10,000 entries)        |              `21.82 ms`              |              **`3.69 ms`**               |           **5.9× faster**           |
+| `ReplayMatcher` match (10,000 entries)        |        `18.20 ms` (`549k/s`)         |        **`12.87 ms` (`777k/s`)**         |        **+41.5% throughput**        |
+| 100 KB hostile redaction                      |    `14.08 ms` (`392` matches bug)    |    **`7.58 ms` (`2` exact matches)**     |  **1.9× faster + bug eliminated**   |
+| CLI Studio JS bundle (gzipped)                | `338.5 KB` (`102 KB` gz, Zod leaked) | **`240.04 KB` (`73.96 KB` gz, `0` Zod)** |     **-29.1% raw / -27.5% gz**      |
+| 10k `ReplayMatcher` process RSS               |       `205.9 MB` (cumulative)        |   **`163.1 MB` RSS (`34.0 MB` heap)**    |    **Isolated & `-42.8 MB` RSS**    |
 
----
-
-## 1. Structural JSON Schema AST Diff (Cyclic `#/$defs/TreeNode` Tools)
-
-| MCP Tools |        Latency | Breaking Detected | Non-Breaking |
-| --------: | -------------: | ----------------: | -----------: |
-|    **50** |      `3.65 ms` |                10 |            0 |
-|   **200** |      `4.24 ms` |                40 |            0 |
-|   **500** |      `7.68 ms` |               100 |            0 |
-| **1,000** | **`13.36 ms`** |               200 |            0 |
-
----
-
-## 2. `O(1)` Replay Matcher Scaling (`Map<MatchKey, RingQueue>`)
-
-|    Entries | Index Time |     Match Time |              Throughput | Process RSS |
-| ---------: | ---------: | -------------: | ----------------------: | ----------: |
-|  **1,000** |  `4.01 ms` |      `8.18 ms` |     `122,200 matches/s` |   `97.0 MB` |
-|  **5,000** | `14.71 ms` |     `10.19 ms` |     `490,703 matches/s` |  `160.3 MB` |
-| **10,000** | `21.82 ms` | **`18.20 ms`** | **`549,493 matches/s`** |  `205.9 MB` |
-
----
-
-## 3. 3-Layer Secret Redaction & ReDoS Resilience
-
-| Payload                                                            |        Latency | Redacted Matches |
-| :----------------------------------------------------------------- | -------------: | ---------------: |
-| **100 KB hostile strings** (`Bearer`, `eyJ`, `postgres://`, `sk-`) | **`14.08 ms`** |              392 |
-
----
-
-## 4. Bounded Streaming `WireFramer` (64-byte Chunks)
-
-| Workload                                         |      Bytes |       Duration |             Throughput |
-| :----------------------------------------------- | ---------: | -------------: | ---------------------: |
-| **5,000 mixed NDJSON + `Content-Length` frames** | `265.0 KB` | **`22.39 ms`** | **`223,280 frames/s`** |
+> Run locally anytime: `pnpm run bench:check` (rebuilds and verifies every budget above).

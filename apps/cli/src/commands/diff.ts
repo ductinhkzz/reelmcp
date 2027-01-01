@@ -40,14 +40,13 @@ export async function runDiffCommand(
   }
 
   let maxTokenDelta: number | undefined;
-  if (parsed.values['max-token-delta'] !== undefined) {
-    maxTokenDelta = Number(parsed.values['max-token-delta']);
-    if (!Number.isInteger(maxTokenDelta) || maxTokenDelta < 0) {
-      io.stderr.write(
-        `Invalid --max-token-delta value: ${String(parsed.values['max-token-delta'])}\n`,
-      );
+  const rawMaxTokenDelta = parsed.values['max-token-delta'];
+  if (rawMaxTokenDelta !== undefined) {
+    if (!/^\d+$/.test(rawMaxTokenDelta.trim())) {
+      io.stderr.write(`Invalid --max-token-delta value: ${rawMaxTokenDelta}\n`);
       return 1;
     }
+    maxTokenDelta = Number(rawMaxTokenDelta.trim());
   }
 
   const diffOptions: DiffOptions = {

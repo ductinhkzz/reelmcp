@@ -25,3 +25,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - if: matrix.node == 24
+        run: pnpm run bench:check
+      - if: matrix.node == 24
+        run: pnpm run demo:all

@@ -120,7 +120,7 @@ describe('CLI diff & action.yml security', () => {
     expect(content).toContain('node --input-type=module -e');
     expect(content).toContain('new Map([');
     expect(content).toContain('EOF_${randomBytes(16).toString("hex")}');
-    expect(content).toContain('spawnSync(npxCmd');
+    expect(content).toContain('runNpx(');
     expect(content).toContain('REELMCP_CANARIES: canariesEnv');
 
     const dir = await makeTempDir();

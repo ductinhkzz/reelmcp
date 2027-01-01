@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ShieldAlert } from 'lucide-react';
-import type { McpTapeV1, TapeExchangeEntry, VerifyReport } from '@ghost-alpha/mcp-replay-contracts';
+import type { McpTapeV1, TapeExchangeEntry, VerifyReport } from '@ghost-alpha/reelmcp-contracts';
 
 interface WaterfallPanelProps {
   readonly tape: McpTapeV1;

@@ -1,5 +1,5 @@
-import { asSha256Hex, type Sha256Hex } from '@ghost-alpha/mcp-replay-contracts';
-import type { CryptoPrfPort } from '@ghost-alpha/mcp-replay-core';
+import { asSha256Hex, type Sha256Hex } from '@ghost-alpha/reelmcp-contracts';
+import type { CryptoPrfPort } from '@ghost-alpha/reelmcp-core';
 
 // FIPS 180-4 SHA-256 initial hash values and round constants.
 const H0 = new Uint32Array([
@@ -93,7 +93,7 @@ function sha256Bytes(input: Uint8Array): Uint8Array {
 
 /**
  * Pure synchronous FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA256 adapter so
- * `@ghost-alpha/mcp-replay-core` runs natively in browsers without `node:crypto`.
+ * `@ghost-alpha/reelmcp-core` runs natively in browsers without `node:crypto`.
  */
 export class BrowserCryptoPrf implements CryptoPrfPort {
   sha256Hex(data: Uint8Array): Sha256Hex {

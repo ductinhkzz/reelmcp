@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
-import { verifyTape } from '@ghost-alpha/mcp-replay-core';
-import { AtomicTapeStore, NodeCryptoPrf } from '@ghost-alpha/mcp-replay-transports';
+import { verifyTape } from '@ghost-alpha/reelmcp-core';
+import { AtomicTapeStore, NodeCryptoPrf } from '@ghost-alpha/reelmcp-transports';
 import type { IoStreams } from '../io.js';
 
 export async function runVerifyCommand(
@@ -25,7 +25,7 @@ export async function runVerifyCommand(
     return 1;
   }
 
-  const envCanaries = (process.env['MCP_REPLAY_CANARIES'] ?? '')
+  const envCanaries = (process.env['REELMCP_CANARIES'] ?? '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);

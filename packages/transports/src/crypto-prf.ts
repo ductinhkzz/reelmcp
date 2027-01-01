@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
-import { asSha256Hex, type Sha256Hex } from '@ghost-alpha/mcp-replay-contracts';
-import type { CryptoPrfPort } from '@ghost-alpha/mcp-replay-core';
+import { asSha256Hex, type Sha256Hex } from '@ghost-alpha/reelmcp-contracts';
+import type { CryptoPrfPort } from '@ghost-alpha/reelmcp-core';
 
 export class NodeCryptoPrf implements CryptoPrfPort {
   sha256Hex(data: Uint8Array): Sha256Hex {

@@ -1,4 +1,4 @@
-import type { McpTapeV1, VerifyFinding, VerifyReport } from '@ghost-alpha/mcp-replay-contracts';
+import type { McpTapeV1, VerifyFinding, VerifyReport } from '@ghost-alpha/reelmcp-contracts';
 import { computeTapeDigest } from './canonical.js';
 import type { CryptoPrfPort } from './ports.js';
 import { scanResidualSecrets } from './redactor.js';

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Play, Zap } from 'lucide-react';
-import type { ChaosConfig } from '@ghost-alpha/mcp-replay-contracts';
+import type { ChaosConfig } from '@ghost-alpha/reelmcp-contracts';
 import type { ChaosSimulationResponse } from '@/lib/demo-engine';
 
 interface ChaosSandboxPanelProps {

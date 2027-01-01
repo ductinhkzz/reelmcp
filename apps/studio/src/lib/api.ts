@@ -1,4 +1,4 @@
-import type { ChaosConfig, VerifyReport } from '@ghost-alpha/mcp-replay-contracts';
+import type { ChaosConfig, VerifyReport } from '@ghost-alpha/reelmcp-contracts';
 import type { ChaosSimulationResponse, StudioSessionPayload } from './demo-engine';
 
 export const IS_DEMO_MODE = import.meta.env.MODE === 'demo';
@@ -26,7 +26,7 @@ function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const token = bootstrapSessionToken();
   return {
     ...extra,
-    ...(token !== null ? { 'X-Mcp-Replay-Token': token } : {}),
+    ...(token !== null ? { 'X-ReelMcp-Token': token } : {}),
   };
 }
 

@@ -5,9 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { McpTapeV1 } from '@ghost-alpha/mcp-replay-contracts';
-import { computeTapeDigest } from '@ghost-alpha/mcp-replay-core';
-import { AtomicTapeStore, NodeCryptoPrf } from '@ghost-alpha/mcp-replay-transports';
+import type { McpTapeV1 } from '@ghost-alpha/reelmcp-contracts';
+import { computeTapeDigest } from '@ghost-alpha/reelmcp-core';
+import { AtomicTapeStore, NodeCryptoPrf } from '@ghost-alpha/reelmcp-transports';
 import { runCli } from '../src/cli.js';
 
 const CLI_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'mcp-replay-diff-'));
+  const dir = await mkdtemp(join(tmpdir(), 'reelmcp-diff-'));
   tempDirs.push(dir);
   return dir;
 }

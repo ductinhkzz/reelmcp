@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CapabilitiesSnapshot, McpToolDefinition } from '@ghost-alpha/mcp-replay-contracts';
+import type { CapabilitiesSnapshot, McpToolDefinition } from '@ghost-alpha/reelmcp-contracts';
 import { diffCapabilities, formatDiffMarkdown } from '../src/index.js';
 
 function makeCyclicTool(index: number, mutate: boolean): McpToolDefinition {

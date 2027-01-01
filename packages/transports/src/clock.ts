@@ -1,4 +1,4 @@
-import type { ClockPort } from '@ghost-alpha/mcp-replay-core';
+import type { ClockPort } from '@ghost-alpha/reelmcp-core';
 
 export class SystemClock implements ClockPort {
   nowMs(): number {

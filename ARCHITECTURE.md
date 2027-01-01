@@ -1,20 +1,20 @@
 # Architecture
 
-`mcp-replay` follows a strict one-way **Hexagonal (Ports & Adapters)** monorepo layout so the core domain engine executes identically inside Node.js CLIs, Vitest harnesses, and the zero-backend browser Studio demo.
+`reelmcp` follows a strict one-way **Hexagonal (Ports & Adapters)** monorepo layout so the core domain engine executes identically inside Node.js CLIs, Vitest harnesses, and the zero-backend browser Studio demo.
 
 ## Dependency Direction
 
 ```text
-@ghost-alpha/mcp-replay-contracts   (Zod v4 schemas, zero node:* imports)
+@ghost-alpha/reelmcp-contracts   (Zod v4 schemas, zero node:* imports)
         ▲
-@ghost-alpha/mcp-replay-core        (Pure algorithms, zero deps, zero node:* imports)
+@ghost-alpha/reelmcp-core        (Pure algorithms, zero deps, zero node:* imports)
         ▲
-@ghost-alpha/mcp-replay-transports  (Node.js built-ins: stdio, Streamable HTTP, 0o600 FS, crypto)
+@ghost-alpha/reelmcp-transports  (Node.js built-ins: stdio, Streamable HTTP, 0o600 FS, crypto)
         ▲
-@ghost-alpha/mcp-replay             (CLI composition root + loopback Studio server)
+@ghost-alpha/reelmcp             (CLI composition root + loopback Studio server)
 ```
 
-`@ghost-alpha/mcp-replay-studio` (private) depends only on `contracts` and `core`, allowing Vite to compile two targets:
+`@ghost-alpha/reelmcp-studio` (private) depends only on `contracts` and `core`, allowing Vite to compile two targets:
 
 - Embedded CLI static bundle (`apps/cli/dist/studio-ui/`)
 - Standalone GitHub Pages demo (`apps/studio/dist-demo/`) powered by pure-JS `BrowserCryptoPrf`

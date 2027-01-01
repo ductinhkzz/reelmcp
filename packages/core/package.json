@@ -1,23 +1,23 @@
 {
-  "name": "@ghost-alpha/mcp-replay-core",
+  "name": "@ghost-alpha/reelmcp-core",
   "version": "0.1.0",
-  "description": "Pure browser-portable domain core for mcp-replay: RFC-8785 canonical JSON, SHA-256 tape digests, and bounded NDJSON / Content-Length wire framing",
+  "description": "Pure browser-portable domain core for reelmcp: RFC-8785 canonical JSON, SHA-256 tape digests, and bounded NDJSON / Content-Length wire framing",
   "keywords": [
     "canonical-json",
     "json-rpc",
     "mcp",
-    "mcp-replay",
+    "reelmcp",
     "wire-framing"
   ],
-  "homepage": "https://github.com/ductinhkzz/mcp-replay#readme",
+  "homepage": "https://github.com/ductinhkzz/reelmcp#readme",
   "bugs": {
-    "url": "https://github.com/ductinhkzz/mcp-replay/issues"
+    "url": "https://github.com/ductinhkzz/reelmcp/issues"
   },
   "license": "MIT",
   "author": "Ghost Alpha",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ductinhkzz/mcp-replay.git",
+    "url": "git+https://github.com/ductinhkzz/reelmcp.git",
     "directory": "packages/core"
   },
   "files": [
@@ -26,6 +26,7 @@
     "LICENSE"
   ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -40,7 +41,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ghost-alpha/mcp-replay-contracts": "workspace:*"
+    "@ghost-alpha/reelmcp-contracts": "workspace:*"
   },
   "engines": {
     "node": ">=22.5.0"

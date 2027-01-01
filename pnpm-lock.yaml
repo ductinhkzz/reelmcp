@@ -187,22 +187,22 @@ importers:
 
   apps/cli:
     dependencies:
-      '@ghost-alpha/mcp-replay-contracts':
+      '@ghost-alpha/reelmcp-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@ghost-alpha/mcp-replay-core':
+      '@ghost-alpha/reelmcp-core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@ghost-alpha/mcp-replay-transports':
+      '@ghost-alpha/reelmcp-transports':
         specifier: workspace:*
         version: link:../../packages/transports
 
   apps/studio:
     dependencies:
-      '@ghost-alpha/mcp-replay-contracts':
+      '@ghost-alpha/reelmcp-contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@ghost-alpha/mcp-replay-core':
+      '@ghost-alpha/reelmcp-core':
         specifier: workspace:*
         version: link:../../packages/core
       lucide-react:
@@ -242,16 +242,16 @@ importers:
 
   packages/core:
     dependencies:
-      '@ghost-alpha/mcp-replay-contracts':
+      '@ghost-alpha/reelmcp-contracts':
         specifier: workspace:*
         version: link:../contracts
 
   packages/transports:
     dependencies:
-      '@ghost-alpha/mcp-replay-contracts':
+      '@ghost-alpha/reelmcp-contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@ghost-alpha/mcp-replay-core':
+      '@ghost-alpha/reelmcp-core':
         specifier: workspace:*
         version: link:../core
 

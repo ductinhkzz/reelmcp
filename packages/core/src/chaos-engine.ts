@@ -1,4 +1,4 @@
-import type { ChaosConfig, ChaosFault } from '@ghost-alpha/mcp-replay-contracts';
+import type { ChaosConfig, ChaosFault } from '@ghost-alpha/reelmcp-contracts';
 import type { CryptoPrfPort } from './ports.js';
 
 const UTF8_ENCODER = new TextEncoder();

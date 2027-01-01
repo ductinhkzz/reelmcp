@@ -39,7 +39,7 @@ export function HeaderBar({
             <ShieldCheck className="size-4" />
           </div>
           <div>
-            <h1 className="text-sm font-semibold tracking-tight text-white">MCP Replay Studio</h1>
+            <h1 className="text-sm font-semibold tracking-tight text-white">ReelMCP Studio</h1>
             <p className="font-mono text-[10px] text-zinc-400">
               {serverName} v{serverVersion}
             </p>

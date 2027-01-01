@@ -7,14 +7,14 @@ import {
   type RedactionPolicy,
   type ReplayOptions,
   type ReplayStats,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import {
   ChaosEngine,
   ReplayMatcher,
   TapeRecorderSession,
   type ClockPort,
   type CryptoPrfPort,
-} from '@ghost-alpha/mcp-replay-core';
+} from '@ghost-alpha/reelmcp-core';
 import { SystemClock } from './clock.js';
 import { NodeCryptoPrf } from './crypto-prf.js';
 import { extractToolName } from './shared.js';

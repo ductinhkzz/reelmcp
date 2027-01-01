@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { asMatchKey, asSha256Hex, type TapeSession } from '@ghost-alpha/mcp-replay-contracts';
+import { asMatchKey, asSha256Hex, type TapeSession } from '@ghost-alpha/reelmcp-contracts';
 import {
   CanonicalJsonError,
   canonicalJson,

@@ -1,4 +1,4 @@
-import { parseJsonRpcMessage, type JsonRpcMessage } from '@ghost-alpha/mcp-replay-contracts';
+import { parseJsonRpcMessage, type JsonRpcMessage } from '@ghost-alpha/reelmcp-contracts';
 
 const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_HEADER_BYTES = 8 * 1024;

@@ -5,9 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { asMatchKey, type McpTapeV1 } from '@ghost-alpha/mcp-replay-contracts';
-import { computeTapeDigest } from '@ghost-alpha/mcp-replay-core';
-import { AtomicTapeStore, NodeCryptoPrf } from '@ghost-alpha/mcp-replay-transports';
+import { asMatchKey, type McpTapeV1 } from '@ghost-alpha/reelmcp-contracts';
+import { computeTapeDigest } from '@ghost-alpha/reelmcp-core';
+import { AtomicTapeStore, NodeCryptoPrf } from '@ghost-alpha/reelmcp-transports';
 import { runCli } from '../src/cli.js';
 
 const CLI_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'mcp-replay-cli-'));
+  const dir = await mkdtemp(join(tmpdir(), 'reelmcp-cli-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -38,7 +38,7 @@ async function runCaptured(args: readonly string[]) {
 describe('CLI entrypoint & commands', () => {
   it('executes cleanly through a symlink and matches package.json version', async () => {
     const dir = await makeTempDir();
-    const binLink = join(dir, 'mcp-replay');
+    const binLink = join(dir, 'reelmcp');
     await symlink(CLI_DIST, binLink);
 
     const pkgJson = JSON.parse(await readFile(join(CLI_DIR, 'package.json'), 'utf8')) as {
@@ -48,7 +48,7 @@ describe('CLI entrypoint & commands', () => {
     expect(stdout.trim()).toBe(pkgJson.version);
 
     const help = execFileSync(process.execPath, [binLink, '--help'], { encoding: 'utf8' });
-    expect(help).toContain('mcp-replay verify');
+    expect(help).toContain('reelmcp verify');
   });
 
   it('returns exit 0 for clean tape and exit 2 on canary leak via verify command', async () => {

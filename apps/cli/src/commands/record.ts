@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { recordStdioSession, startHttpRecordProxy } from '@ghost-alpha/mcp-replay-transports';
+import { recordStdioSession, startHttpRecordProxy } from '@ghost-alpha/reelmcp-transports';
 import type { IoStreams } from '../io.js';
 
 function resolveSecretKey(secretEnvName: string): Uint8Array {
@@ -27,7 +27,7 @@ export async function runRecordCommand(
       out: { type: 'string' },
       upstream: { type: 'string' },
       port: { type: 'string' },
-      'secret-env': { type: 'string', default: 'MCP_REPLAY_SECRET' },
+      'secret-env': { type: 'string', default: 'REELMCP_SECRET' },
       'no-redact': { type: 'boolean', default: false },
       'zero-telemetry': { type: 'boolean', default: false },
       'ignore-arg': { type: 'string', multiple: true },
@@ -40,7 +40,7 @@ export async function runRecordCommand(
     return 1;
   }
 
-  const secretEnv = parsed.values['secret-env'] ?? 'MCP_REPLAY_SECRET';
+  const secretEnv = parsed.values['secret-env'] ?? 'REELMCP_SECRET';
   const secretKey = resolveSecretKey(secretEnv);
   const redactionPolicy = {
     enabled: !parsed.values['no-redact'],
@@ -85,7 +85,7 @@ export async function runRecordCommand(
   const command = cmdArgs[0];
   if (command === undefined || command.length === 0) {
     io.stderr.write(
-      'Usage: mcp-replay record --out <tape.json> -- <cmd> [args...]\n   or: mcp-replay record --out <tape.json> --upstream <http://...>\n',
+      'Usage: reelmcp record --out <tape.json> -- <cmd> [args...]\n   or: reelmcp record --out <tape.json> --upstream <http://...>\n',
     );
     return 1;
   }

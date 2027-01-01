@@ -5,7 +5,7 @@ import {
   asSha256Hex,
   type McpTapeV1,
   type TapeSession,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import {
   redactTapeSession,
   redactValue,

@@ -2,8 +2,8 @@ import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { asMatchKey, type McpTapeV1 } from '@ghost-alpha/mcp-replay-contracts';
-import { computeTapeDigest, verifyTape } from '@ghost-alpha/mcp-replay-core';
+import { asMatchKey, type McpTapeV1 } from '@ghost-alpha/reelmcp-contracts';
+import { computeTapeDigest, verifyTape } from '@ghost-alpha/reelmcp-core';
 import { AtomicTapeStore, NodeCryptoPrf, SystemClock, TapeStoreError } from '../src/index.js';
 
 const tempDirs: string[] = [];
@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'mcp-replay-store-'));
+  const dir = await mkdtemp(join(tmpdir(), 'reelmcp-store-'));
   tempDirs.push(dir);
   return dir;
 }

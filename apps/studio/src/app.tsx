@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Loader2, LockKeyhole, ShieldAlert } from 'lucide-react';
-import type { VerifyReport } from '@ghost-alpha/mcp-replay-contracts';
+import type { VerifyReport } from '@ghost-alpha/reelmcp-contracts';
 import { ChaosSandboxPanel } from '@/components/chaos-sandbox-panel';
 import { DemoBanner } from '@/components/demo-banner';
 import { HeaderBar, type StudioTab } from '@/components/header-bar';
@@ -48,7 +48,7 @@ export function App() {
           <LockKeyhole className="size-8 text-amber-400" />
           <h1 className="text-base font-semibold">Session Token Missing</h1>
           <p className="text-xs text-zinc-400">
-            Open the exact URL printed by <code className="font-mono">mcp-replay studio</code>{' '}
+            Open the exact URL printed by <code className="font-mono">reelmcp studio</code>{' '}
             including the <code className="font-mono">#token=...</code> fragment.
           </p>
         </div>
@@ -60,7 +60,7 @@ export function App() {
     return (
       <div className="flex h-full items-center justify-center bg-zinc-950 text-sm text-zinc-400">
         <Loader2 className="mr-2 size-4 animate-spin" />
-        Loading MCP Replay Studio...
+        Loading ReelMCP Studio...
       </div>
     );
   }

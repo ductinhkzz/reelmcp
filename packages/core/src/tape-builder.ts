@@ -9,7 +9,7 @@ import type {
   RedactionPolicy,
   TapeEntry,
   TapeSession,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import { computeMatchKey } from './canonical.js';
 import type { ClockPort, CryptoPrfPort } from './ports.js';
 import { redactTapeSession } from './redactor.js';

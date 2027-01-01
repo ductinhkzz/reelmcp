@@ -11,16 +11,16 @@ import { readCliVersion } from './version.js';
 
 function usageText(): string {
   return [
-    'mcp-replay — Deterministic Record, Replay, Chaos & Verification Harness for MCP',
+    'reelmcp — Deterministic Record, Replay, Chaos & Verification Harness for MCP',
     '',
     'Usage:',
-    '  mcp-replay record --out <tape.json> [--secret-env ENV] [--zero-telemetry] -- <cmd> [args...]',
-    '  mcp-replay record --out <tape.json> --upstream <http://...> [--port 0]',
-    '  mcp-replay replay --tape <tape.json> [--transport stdio|http] [--match canonical-args|exact|sequence|fuzzy-subset] [--chaos-config chaos.json]',
-    '  mcp-replay verify --tape <tape.json> [--canary <secret>...] [--json]',
-    '  mcp-replay diff --base <old.tape.json> --candidate <new.tape.json> [--format text|json|markdown]',
-    '  mcp-replay studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]',
-    '  mcp-replay --version | --help',
+    '  reelmcp record --out <tape.json> [--secret-env ENV] [--zero-telemetry] -- <cmd> [args...]',
+    '  reelmcp record --out <tape.json> --upstream <http://...> [--port 0]',
+    '  reelmcp replay --tape <tape.json> [--transport stdio|http] [--match canonical-args|exact|sequence|fuzzy-subset] [--chaos-config chaos.json]',
+    '  reelmcp verify --tape <tape.json> [--canary <secret>...] [--json]',
+    '  reelmcp diff --base <old.tape.json> --candidate <new.tape.json> [--format text|json|markdown]',
+    '  reelmcp studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]',
+    '  reelmcp --version | --help',
     '',
   ].join('\n');
 }
@@ -53,7 +53,7 @@ export async function runCli(
       case 'studio':
         return await runStudioCommand(argv.slice(1), io, signal);
       default:
-        io.stderr.write(`Unknown command "${cmd}". Run "mcp-replay --help" for usage.\n`);
+        io.stderr.write(`Unknown command "${cmd}". Run "reelmcp --help" for usage.\n`);
         return 1;
     }
   } catch (err) {

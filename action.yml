@@ -1,5 +1,5 @@
-name: 'MCP Replay Verify & Diff'
-description: 'Verify zero secret/canary leaks in MCP tapes and catch breaking JSON Schema changes in CI using @ghost-alpha/mcp-replay.'
+name: 'ReelMCP Verify & Diff'
+description: 'Verify zero secret/canary leaks in MCP tapes and catch breaking JSON Schema changes in CI using @ghost-alpha/reelmcp.'
 author: 'Ghost Alpha'
 
 branding:
@@ -8,7 +8,7 @@ branding:
 
 inputs:
   version:
-    description: 'Published @ghost-alpha/mcp-replay npm version to execute.'
+    description: 'Published @ghost-alpha/reelmcp npm version to execute.'
     required: false
     default: '0.1.0'
   command:
@@ -52,7 +52,7 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Run MCP Replay CLI
+    - name: Run ReelMCP CLI
       id: run
       shell: bash
       env:
@@ -82,7 +82,7 @@ runs:
             .filter((line) => line.length > 0);
 
           if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
-            throw new Error(`Invalid mcp-replay version input: ${version}`);
+            throw new Error(`Invalid reelmcp version input: ${version}`);
           }
 
           const validCommands = new Map([
@@ -94,7 +94,7 @@ runs:
             throw new Error(`Unsupported command "${command}". Expected verify, diff, or verify-and-diff.`);
           }
 
-          const pkgSpec = `@ghost-alpha/mcp-replay@${version}`;
+          const pkgSpec = `@ghost-alpha/reelmcp@${version}`;
           const githubOutput = process.env.GITHUB_OUTPUT;
           const writeOutput = (name, rawValue) => {
             if (!githubOutput) return;
@@ -119,7 +119,7 @@ runs:
             const res = spawnSync("npx", args, { encoding: "utf8" });
             if (res.error) throw res.error;
             if (res.status !== 0 && res.stdout.trim().length === 0) {
-              console.error(res.stderr || `mcp-replay verify exited with status ${String(res.status)}`);
+              console.error(res.stderr || `reelmcp verify exited with status ${String(res.status)}`);
               process.exit(res.status ?? 1);
             }
             const report = JSON.parse(res.stdout);

@@ -3,10 +3,10 @@ import {
   type MatchKey,
   type Sha256Hex,
   type TapeSession,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import type { CryptoPrfPort } from './ports.js';
 
-const TAPE_DIGEST_PREFIX = 'mcp-replay:tape:v1\0';
+const TAPE_DIGEST_PREFIX = 'reelmcp:tape:v1\0';
 const UTF8_ENCODER = new TextEncoder();
 
 export class CanonicalJsonError extends Error {

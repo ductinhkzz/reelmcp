@@ -1,4 +1,4 @@
-# MCP Replay Benchmarks
+# ReelMCP Benchmarks
 
 Every figure below was measured directly by running `pnpm run bench` (`apps/cli/scripts/benchmark.mjs`). No extrapolated numbers.
 

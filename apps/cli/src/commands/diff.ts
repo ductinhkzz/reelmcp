@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
-import { diffTapes, formatDiffMarkdown } from '@ghost-alpha/mcp-replay-core';
-import { AtomicTapeStore } from '@ghost-alpha/mcp-replay-transports';
+import { diffTapes, formatDiffMarkdown } from '@ghost-alpha/reelmcp-core';
+import { AtomicTapeStore } from '@ghost-alpha/reelmcp-transports';
 import type { IoStreams } from '../io.js';
 
 export async function runDiffCommand(
@@ -27,7 +27,7 @@ export async function runDiffCommand(
     candidatePath === undefined ||
     candidatePath.length === 0
   ) {
-    io.stderr.write('Usage: mcp-replay diff --base <base.tape.json> --candidate <new.tape.json>\n');
+    io.stderr.write('Usage: reelmcp diff --base <base.tape.json> --candidate <new.tape.json>\n');
     return 1;
   }
 

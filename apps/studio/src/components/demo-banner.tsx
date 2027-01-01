@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, Sparkles } from 'lucide-react';
 
-const CLI_CMD = 'npx @ghost-alpha/mcp-replay studio --tape session.mcp-tape.json';
+const CLI_CMD = 'npx @ghost-alpha/reelmcp studio --tape session.mcp-tape.json';
 
 export function DemoBanner() {
   const [copied, setCopied] = useState(false);
@@ -36,10 +36,8 @@ export function DemoBanner() {
           Interactive Demo
         </span>
         <span className="text-zinc-300">
-          Runs real <code className="font-mono text-emerald-300">
-            @ghost-alpha/mcp-replay-core
-          </code>{' '}
-          in your browser · 0 backend required
+          Runs real <code className="font-mono text-emerald-300">@ghost-alpha/reelmcp-core</code> in
+          your browser · 0 backend required
         </span>
       </div>
       <div className="flex items-center gap-2">
@@ -52,7 +50,7 @@ export function DemoBanner() {
           {copied ? 'Copied!' : CLI_CMD}
         </button>
         <a
-          href="https://github.com/ductinhkzz/mcp-replay"
+          href="https://github.com/ductinhkzz/reelmcp"
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white"

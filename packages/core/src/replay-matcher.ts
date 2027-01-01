@@ -8,7 +8,7 @@ import type {
   ReplayOptions,
   ReplayStats,
   TapeExchangeEntry,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import { computeMatchKey } from './canonical.js';
 
 /**

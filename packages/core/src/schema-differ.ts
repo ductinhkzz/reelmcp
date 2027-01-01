@@ -7,7 +7,7 @@ import type {
   McpToolDefinition,
   SchemaDiffChange,
   SchemaDiffReport,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 
 type SchemaRecord = Readonly<Record<string, unknown>>;
 type Polarity = 'input' | 'output';

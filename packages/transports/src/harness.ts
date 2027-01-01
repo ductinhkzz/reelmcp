@@ -3,14 +3,14 @@ import type {
   ReplayOptions,
   ReplayStats,
   VerifyReport,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import {
   ChaosEngine,
   ReplayMatcher,
   computeMatchKey,
   verifyTape,
   type ReplayMatchResult,
-} from '@ghost-alpha/mcp-replay-core';
+} from '@ghost-alpha/reelmcp-core';
 import { NodeCryptoPrf } from './crypto-prf.js';
 import { startHttpReplayServer, type HttpReplayServerHandle } from './http-server.js';
 import { AtomicTapeStore } from './tape-store.js';

@@ -10,9 +10,9 @@ import {
   type McpTapeV1,
   type SchemaDiffReport,
   type VerifyReport,
-} from '@ghost-alpha/mcp-replay-contracts';
-import { ChaosEngine, ReplayMatcher, diffTapes, verifyTape } from '@ghost-alpha/mcp-replay-core';
-import { NodeCryptoPrf } from '@ghost-alpha/mcp-replay-transports';
+} from '@ghost-alpha/reelmcp-contracts';
+import { ChaosEngine, ReplayMatcher, diffTapes, verifyTape } from '@ghost-alpha/reelmcp-core';
+import { NodeCryptoPrf } from '@ghost-alpha/reelmcp-transports';
 
 const DEFAULT_HOST = '127.0.0.1';
 const MAX_BODY_BYTES = 1 * 1024 * 1024;
@@ -213,7 +213,7 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
           return;
         }
 
-        const providedHeader = req.headers['x-mcp-replay-token'];
+        const providedHeader = req.headers['x-reelmcp-token'];
         const providedToken = typeof providedHeader === 'string' ? providedHeader : '';
         if (!constantTimeEquals(token, providedToken)) {
           sendJson(res, 401, { error: 'Invalid or missing session token' });

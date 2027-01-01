@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { parseMcpTapeV1, type McpTapeV1 } from '@ghost-alpha/mcp-replay-contracts';
-import { canonicalJson, type TapeStorePort } from '@ghost-alpha/mcp-replay-core';
+import { parseMcpTapeV1, type McpTapeV1 } from '@ghost-alpha/reelmcp-contracts';
+import { canonicalJson, type TapeStorePort } from '@ghost-alpha/reelmcp-core';
 
 type TapeStoreErrorCode = 'ABORTED' | 'INVALID_JSON' | 'INVALID_TAPE' | 'IO_ERROR';
 

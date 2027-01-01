@@ -5,12 +5,12 @@ import type {
   RedactionSummary,
   Sha256Hex,
   TapeSession,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import { canonicalJson, computeTapeDigest } from './canonical.js';
 import type { CryptoPrfPort } from './ports.js';
 
 const UTF8_ENCODER = new TextEncoder();
-const REDACTION_DOMAIN = 'mcp-replay:redact:v1:';
+const REDACTION_DOMAIN = 'reelmcp:redact:v1:';
 const SYNTHETIC_JWT_HEADER = 'eyJ0eXAiOiJSRURBQ1RFRCJ9';
 const SYNTHETIC_MARKERS = [
   'redacted_',

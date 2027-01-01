@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { verifyTape } from '@ghost-alpha/mcp-replay-core';
+import { verifyTape } from '@ghost-alpha/reelmcp-core';
 import {
   NodeCryptoPrf,
   createReplayHarness,
@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'mcp-replay-transport-'));
+  const dir = await mkdtemp(join(tmpdir(), 'reelmcp-transport-'));
   tempDirs.push(dir);
   return dir;
 }

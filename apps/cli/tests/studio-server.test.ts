@@ -3,9 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { McpTapeV1 } from '@ghost-alpha/mcp-replay-contracts';
-import { computeMatchKey, computeTapeDigest } from '@ghost-alpha/mcp-replay-core';
-import { NodeCryptoPrf } from '@ghost-alpha/mcp-replay-transports';
+import type { McpTapeV1 } from '@ghost-alpha/reelmcp-contracts';
+import { computeMatchKey, computeTapeDigest } from '@ghost-alpha/reelmcp-core';
+import { NodeCryptoPrf } from '@ghost-alpha/reelmcp-transports';
 import { startStudioServer } from '../src/studio/server.js';
 
 const tempDirs: string[] = [];
@@ -73,7 +73,7 @@ function rawGet(port: number, path: string, headers: Record<string, string>): Pr
 
 describe('hardened loopback Studio server', () => {
   it('enforces token auth, loopback Host/Origin checks, CSP headers, and live verify/chaos APIs', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'mcp-replay-studio-srv-'));
+    const dir = await mkdtemp(join(tmpdir(), 'reelmcp-studio-srv-'));
     tempDirs.push(dir);
     await writeFile(join(dir, 'index.html'), '<!doctype html><title>Studio</title>', 'utf8');
 
@@ -92,7 +92,7 @@ describe('hardened loopback Studio server', () => {
       // Invalid Host -> 403
       const badHost = await rawGet(handle.port, '/api/session', {
         Host: 'evil.example:9999',
-        'X-Mcp-Replay-Token': handle.token,
+        'X-ReelMcp-Token': handle.token,
       });
       expect(badHost).toBe(403);
 
@@ -100,13 +100,13 @@ describe('hardened loopback Studio server', () => {
       const badOrigin = await rawGet(handle.port, '/api/session', {
         Host: `127.0.0.1:${handle.port}`,
         Origin: 'https://evil.example',
-        'X-Mcp-Replay-Token': handle.token,
+        'X-ReelMcp-Token': handle.token,
       });
       expect(badOrigin).toBe(403);
 
       // Valid session request -> 200 + strict CSP header
       const okSession = await fetch(`${handle.baseUrl}/api/session`, {
-        headers: { 'X-Mcp-Replay-Token': handle.token },
+        headers: { 'X-ReelMcp-Token': handle.token },
       });
       expect(okSession.status).toBe(200);
       expect(okSession.headers.get('content-security-policy')).toContain("default-src 'self'");
@@ -118,7 +118,7 @@ describe('hardened loopback Studio server', () => {
         headers: {
           'Content-Type': 'application/json',
           'Sec-Fetch-Site': 'cross-site',
-          'X-Mcp-Replay-Token': handle.token,
+          'X-ReelMcp-Token': handle.token,
         },
         body: JSON.stringify({ canaries: [] }),
       });
@@ -129,7 +129,7 @@ describe('hardened loopback Studio server', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Mcp-Replay-Token': handle.token,
+          'X-ReelMcp-Token': handle.token,
         },
         body: '{not-valid-json',
       });
@@ -146,7 +146,7 @@ describe('hardened loopback Studio server', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Mcp-Replay-Token': handle.token,
+          'X-ReelMcp-Token': handle.token,
         },
         body: JSON.stringify({ canaries: [canary] }),
       });
@@ -160,7 +160,7 @@ describe('hardened loopback Studio server', () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Mcp-Replay-Token': handle.token,
+          'X-ReelMcp-Token': handle.token,
         },
         body: JSON.stringify({
           seed: '42',

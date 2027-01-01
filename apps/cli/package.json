@@ -1,5 +1,5 @@
 {
-  "name": "@ghost-alpha/mcp-replay",
+  "name": "@ghost-alpha/reelmcp",
   "version": "0.1.0",
   "description": "CLI for deterministic record, replay, chaos testing, and zero-leak canary verification of MCP servers and AI agent tool calls",
   "keywords": [
@@ -7,22 +7,22 @@
     "chaos-testing",
     "cli",
     "mcp",
-    "mcp-replay",
-    "model-context-protocol"
+    "model-context-protocol",
+    "reelmcp"
   ],
-  "homepage": "https://github.com/ductinhkzz/mcp-replay#readme",
+  "homepage": "https://github.com/ductinhkzz/reelmcp#readme",
   "bugs": {
-    "url": "https://github.com/ductinhkzz/mcp-replay/issues"
+    "url": "https://github.com/ductinhkzz/reelmcp/issues"
   },
   "license": "MIT",
   "author": "Ghost Alpha",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ductinhkzz/mcp-replay.git",
+    "url": "git+https://github.com/ductinhkzz/reelmcp.git",
     "directory": "apps/cli"
   },
   "bin": {
-    "mcp-replay": "./dist/cli.js"
+    "reelmcp": "./dist/cli.js"
   },
   "files": [
     "dist",
@@ -38,9 +38,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ghost-alpha/mcp-replay-contracts": "workspace:*",
-    "@ghost-alpha/mcp-replay-core": "workspace:*",
-    "@ghost-alpha/mcp-replay-transports": "workspace:*"
+    "@ghost-alpha/reelmcp-contracts": "workspace:*",
+    "@ghost-alpha/reelmcp-core": "workspace:*",
+    "@ghost-alpha/reelmcp-transports": "workspace:*"
   },
   "engines": {
     "node": ">=22.5.0"

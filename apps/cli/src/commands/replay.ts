@@ -5,12 +5,12 @@ import {
   type ChaosConfig,
   type ExhaustionPolicy,
   type ReplayMatchMode,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import {
   AtomicTapeStore,
   serveStdioReplay,
   startHttpReplayServer,
-} from '@ghost-alpha/mcp-replay-transports';
+} from '@ghost-alpha/reelmcp-transports';
 import type { IoStreams } from '../io.js';
 
 function parseMatchMode(raw: string): ReplayMatchMode | null {

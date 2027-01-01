@@ -1,13 +1,13 @@
 {
-  "name": "mcp-replay-monorepo",
+  "name": "reelmcp-monorepo",
   "version": "0.1.0",
   "private": true,
   "description": "Local-first deterministic record, replay, JSON Schema diff, and chaos testing harness for MCP servers and AI agent tool calls",
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "tsc -b && pnpm --filter @ghost-alpha/mcp-replay-studio build",
-    "build:demo": "pnpm --filter @ghost-alpha/mcp-replay-contracts build && pnpm --filter @ghost-alpha/mcp-replay-core build && pnpm --filter @ghost-alpha/mcp-replay-studio build:demo",
+    "build": "tsc -b && pnpm --filter @ghost-alpha/reelmcp-studio build",
+    "build:demo": "pnpm --filter @ghost-alpha/reelmcp-contracts build && pnpm --filter @ghost-alpha/reelmcp-core build && pnpm --filter @ghost-alpha/reelmcp-studio build:demo",
     "release": "node scripts/release.mjs",
     "typecheck": "pnpm -r --if-present run typecheck",
     "lint": "oxlint --deny-warnings packages apps",

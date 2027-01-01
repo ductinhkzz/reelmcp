@@ -1,4 +1,4 @@
-import type { McpTapeV1, Sha256Hex } from '@ghost-alpha/mcp-replay-contracts';
+import type { McpTapeV1, Sha256Hex } from '@ghost-alpha/reelmcp-contracts';
 
 export interface CryptoPrfPort {
   sha256Hex(data: Uint8Array): Sha256Hex;

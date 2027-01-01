@@ -98,16 +98,16 @@ jobs:
           rm -rf "$TAR_DIR"
           mkdir -p "$TAR_DIR"
 
-          pnpm --filter @ghost-alpha/mcp-replay-contracts pack --pack-destination "$TAR_DIR"
-          pnpm --filter @ghost-alpha/mcp-replay-core pack --pack-destination "$TAR_DIR"
-          pnpm --filter @ghost-alpha/mcp-replay-transports pack --pack-destination "$TAR_DIR"
-          pnpm --filter @ghost-alpha/mcp-replay pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/reelmcp-contracts pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/reelmcp-core pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/reelmcp-transports pack --pack-destination "$TAR_DIR"
+          pnpm --filter @ghost-alpha/reelmcp pack --pack-destination "$TAR_DIR"
 
           for tgz in \
-            "$TAR_DIR/ghost-alpha-mcp-replay-contracts-${RELEASE_VERSION}.tgz" \
-            "$TAR_DIR/ghost-alpha-mcp-replay-core-${RELEASE_VERSION}.tgz" \
-            "$TAR_DIR/ghost-alpha-mcp-replay-transports-${RELEASE_VERSION}.tgz" \
-            "$TAR_DIR/ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz"; do
+            "$TAR_DIR/ghost-alpha-reelmcp-contracts-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-reelmcp-core-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-reelmcp-transports-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-reelmcp-${RELEASE_VERSION}.tgz"; do
             test -f "$tgz"
             entries="$(tar -tzf "$tgz")"
             grep -qx 'package/README.md' <<<"$entries"
@@ -118,7 +118,7 @@ jobs:
               exit 1
             fi
           done
-          cli_entries="$(tar -tzf "$TAR_DIR/ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz")"
+          cli_entries="$(tar -tzf "$TAR_DIR/ghost-alpha-reelmcp-${RELEASE_VERSION}.tgz")"
           grep -qx 'package/dist/studio-ui/index.html' <<<"$cli_entries"
 
       - name: Smoke-test packed tarballs in isolated consumer
@@ -132,12 +132,12 @@ jobs:
 
           npm init -y >/dev/null
           npm install --no-audit --no-fund \
-            "$TAR_DIR/ghost-alpha-mcp-replay-contracts-${RELEASE_VERSION}.tgz" \
-            "$TAR_DIR/ghost-alpha-mcp-replay-core-${RELEASE_VERSION}.tgz" \
-            "$TAR_DIR/ghost-alpha-mcp-replay-transports-${RELEASE_VERSION}.tgz" \
-            "$TAR_DIR/ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz" >/dev/null
+            "$TAR_DIR/ghost-alpha-reelmcp-contracts-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-reelmcp-core-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-reelmcp-transports-${RELEASE_VERSION}.tgz" \
+            "$TAR_DIR/ghost-alpha-reelmcp-${RELEASE_VERSION}.tgz" >/dev/null
 
-          BIN="./node_modules/.bin/mcp-replay"
+          BIN="./node_modules/.bin/reelmcp"
           BIN_VER="$("$BIN" --version)"
           test "$BIN_VER" = "$RELEASE_VERSION"
           "$BIN" --help >/dev/null
@@ -148,10 +148,10 @@ jobs:
           set -euo pipefail
           TAR_DIR="$RUNNER_TEMP/release-tarballs"
           PACKAGES=(
-            "@ghost-alpha/mcp-replay-contracts:ghost-alpha-mcp-replay-contracts-${RELEASE_VERSION}.tgz"
-            "@ghost-alpha/mcp-replay-core:ghost-alpha-mcp-replay-core-${RELEASE_VERSION}.tgz"
-            "@ghost-alpha/mcp-replay-transports:ghost-alpha-mcp-replay-transports-${RELEASE_VERSION}.tgz"
-            "@ghost-alpha/mcp-replay:ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/reelmcp-contracts:ghost-alpha-reelmcp-contracts-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/reelmcp-core:ghost-alpha-reelmcp-core-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/reelmcp-transports:ghost-alpha-reelmcp-transports-${RELEASE_VERSION}.tgz"
+            "@ghost-alpha/reelmcp:ghost-alpha-reelmcp-${RELEASE_VERSION}.tgz"
           )
 
           for entry in "${PACKAGES[@]}"; do
@@ -172,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           TAR_DIR="$RUNNER_TEMP/release-tarballs"
-          CLI_TGZ="ghost-alpha-mcp-replay-${RELEASE_VERSION}.tgz"
+          CLI_TGZ="ghost-alpha-reelmcp-${RELEASE_VERSION}.tgz"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
           (cd "$TAR_DIR" && sha256sum "$CLI_TGZ" > SHA256SUMS.txt)

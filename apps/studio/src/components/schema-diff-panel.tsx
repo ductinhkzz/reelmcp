@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, GitCompareArrows } from 'lucide-react';
-import type { SchemaDiffReport } from '@ghost-alpha/mcp-replay-contracts';
-import { formatDiffMarkdown } from '@ghost-alpha/mcp-replay-core';
+import type { SchemaDiffReport } from '@ghost-alpha/reelmcp-contracts';
+import { formatDiffMarkdown } from '@ghost-alpha/reelmcp-core';
 
 interface SchemaDiffPanelProps {
   readonly report: SchemaDiffReport | null;
@@ -18,7 +18,7 @@ export function SchemaDiffPanel({ report }: SchemaDiffPanelProps) {
           <h2 className="text-sm font-semibold text-zinc-200">No Baseline Tape Loaded</h2>
           <p className="text-xs text-zinc-400">
             Pass <code className="font-mono text-zinc-200">--base old.mcp-tape.json</code> to{' '}
-            <code className="font-mono text-zinc-200">mcp-replay studio</code> to compare schemas.
+            <code className="font-mono text-zinc-200">reelmcp studio</code> to compare schemas.
           </p>
         </div>
       </div>

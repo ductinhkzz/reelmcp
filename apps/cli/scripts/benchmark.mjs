@@ -171,7 +171,7 @@ function benchWireFramer() {
 }
 
 console.log(
-  `mcp-replay benchmark suite — Node ${process.version} (${process.platform}-${process.arch})`,
+  `reelmcp benchmark suite — Node ${process.version} (${process.platform}-${process.arch})`,
 );
 benchSchemaDiff();
 benchReplay();

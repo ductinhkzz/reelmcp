@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { AtomicTapeStore } from '@ghost-alpha/mcp-replay-transports';
+import { AtomicTapeStore } from '@ghost-alpha/reelmcp-transports';
 import type { IoStreams } from '../io.js';
 import { startStudioServer } from '../studio/server.js';
 
@@ -21,7 +21,7 @@ export async function runStudioCommand(
   const tapePath = parsed.values.tape;
   if (tapePath === undefined || tapePath.length === 0) {
     io.stderr.write(
-      'Usage: mcp-replay studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]\n',
+      'Usage: reelmcp studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]\n',
     );
     return 1;
   }
@@ -43,7 +43,7 @@ export async function runStudioCommand(
     port,
   });
 
-  io.stdout.write(`MCP Replay Studio (loopback-only): ${handle.url}\n`);
+  io.stdout.write(`ReelMCP Studio (loopback-only): ${handle.url}\n`);
   io.stderr.write('Press Ctrl+C to stop.\n');
 
   await new Promise<void>((resolve) => {

@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { asSha256Hex, type McpTapeV1, type TapeEntry } from '@ghost-alpha/mcp-replay-contracts';
+import { asSha256Hex, type McpTapeV1, type TapeEntry } from '@ghost-alpha/reelmcp-contracts';
 import {
   ChaosEngine,
   ReplayMatcher,

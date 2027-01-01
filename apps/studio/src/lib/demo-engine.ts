@@ -5,7 +5,7 @@ import type {
   SchemaDiffReport,
   TapeSession,
   VerifyReport,
-} from '@ghost-alpha/mcp-replay-contracts';
+} from '@ghost-alpha/reelmcp-contracts';
 import {
   ChaosEngine,
   ReplayMatcher,
@@ -14,7 +14,7 @@ import {
   diffTapes,
   redactTapeSession,
   verifyTape,
-} from '@ghost-alpha/mcp-replay-core';
+} from '@ghost-alpha/reelmcp-core';
 import { BrowserCryptoPrf } from './browser-crypto';
 
 export interface StudioSessionPayload {
@@ -41,7 +41,7 @@ export interface ChaosSimulationResponse {
 }
 
 const DEMO_CRYPTO = new BrowserCryptoPrf();
-const DEMO_KEY = new TextEncoder().encode('mcp-replay-browser-demo-key-v1');
+const DEMO_KEY = new TextEncoder().encode('reelmcp-browser-demo-key-v1');
 
 function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTapeV1 } {
   const baseSessionRaw: TapeSession = {

@@ -24,9 +24,13 @@
     "demo:zero-leak": "node examples/03-zero-leak-canary-pipeline/run.mjs",
     "demo:mcp-guard": "node examples/04-token-bloat-and-rugpull-guard/run.mjs",
     "demo:all": "pnpm run build && pnpm run demo:schema-gate && pnpm run demo:chaos-agent && pnpm run demo:zero-leak && pnpm run demo:mcp-guard",
+    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
+    "commitlint": "commitlint",
     "check": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run knip && pnpm run test"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@types/node": "^26.6.12",
     "knip": "^6.59.0",
     "oxfmt": "^0.85.0",

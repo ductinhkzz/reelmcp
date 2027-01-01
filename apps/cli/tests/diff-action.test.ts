@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -109,7 +110,7 @@ describe('CLI diff & action.yml security', () => {
     expect(breakMd.out).toContain('BREAKING');
   });
 
-  it('enforces injection-safe composite GitHub Action manifest invariants', () => {
+  it('enforces injection-safe composite GitHub Action manifest invariants and executes cleanly', async () => {
     const content = readFileSync(ACTION_YML, 'utf8');
     expect(content).toContain("using: 'composite'");
     const runIdx = content.indexOf('run: |');
@@ -121,5 +122,73 @@ describe('CLI diff & action.yml security', () => {
     expect(content).toContain('EOF_${randomBytes(16).toString("hex")}');
     expect(content).toContain('spawnSync(npxCmd');
     expect(content).toContain('REELMCP_CANARIES: canariesEnv');
+
+    const dir = await makeTempDir();
+    const fakeBin = join(dir, 'bin');
+    mkdirSync(fakeBin, { recursive: true });
+    const shimPath = join(fakeBin, process.platform === 'win32' ? 'npx.cmd' : 'npx');
+    const shimScript = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('verify')) {
+  const hasLeadingDash = (process.env.REELMCP_CANARIES || '').includes('-dash-canary');
+  console.log(JSON.stringify({ passed: !hasLeadingDash, actualDigest: '${'a'.repeat(64)}', canaryLeakCount: hasLeadingDash ? 1 : 0, residualSecretCount: 0 }));
+  process.exit(hasLeadingDash ? 2 : 0);
+}
+if (args.includes('diff')) {
+  if (args.includes('markdown')) {
+    console.log('### MCP Schema Diff: **PASS**');
+  } else {
+    console.log(JSON.stringify({ hasBreaking: false, breakingCount: 0 }));
+  }
+  process.exit(0);
+}
+`;
+    writeFileSync(shimPath, shimScript, 'utf8');
+    chmodSync(shimPath, 0o755);
+
+    const scriptMatch = /node --input-type=module -e '([\s\S]+)'\s*$/.exec(content);
+    expect(scriptMatch).not.toBeNull();
+    const inlineCode = scriptMatch?.[1] ?? '';
+    const ghOut = join(dir, 'gh_out.txt');
+    const ghSum = join(dir, 'gh_sum.md');
+    writeFileSync(ghOut, '', 'utf8');
+    writeFileSync(ghSum, '', 'utf8');
+
+    const okRun = spawnSync(process.execPath, ['--input-type=module', '-e', inlineCode], {
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
+        INPUT_VERSION: '0.1.0',
+        INPUT_COMMAND: 'verify-and-diff',
+        INPUT_TAPE: join(dir, 't.json'),
+        INPUT_BASE_TAPE: join(dir, 'b.json'),
+        INPUT_CANARIES: 'safe-canary',
+        GITHUB_OUTPUT: ghOut,
+        GITHUB_STEP_SUMMARY: ghSum,
+      },
+      encoding: 'utf8',
+    });
+    expect(okRun.status).toBe(0);
+    expect(readFileSync(ghSum, 'utf8')).toContain('PASS');
+
+    const dashRun = spawnSync(process.execPath, ['--input-type=module', '-e', inlineCode], {
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
+        INPUT_VERSION: '0.1.0',
+        INPUT_COMMAND: 'verify',
+        INPUT_TAPE: join(dir, 't.json'),
+        INPUT_CANARIES: '-dash-canary',
+        GITHUB_OUTPUT: ghOut,
+      },
+      encoding: 'utf8',
+    });
+    expect(dashRun.status).toBe(2);
+
+    const badVer = spawnSync(process.execPath, ['--input-type=module', '-e', inlineCode], {
+      env: { ...process.env, INPUT_VERSION: '0.1.0;id', INPUT_COMMAND: 'verify', INPUT_TAPE: 'x' },
+      encoding: 'utf8',
+    });
+    expect(badVer.status).not.toBe(0);
   });
 });

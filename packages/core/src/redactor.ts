@@ -255,7 +255,9 @@ function deriveTokenHex(
 }
 
 function capPlaceholderToken(prefix: string, hex: string, rawLength: number): string {
-  const targetLength = Math.min(Math.max(12, rawLength), MAX_REPLACEMENT_LENGTH);
+  // Always emit at least 8 hex/X chars after `redacted_` so `isRedactedPlaceholder()` matches unambiguously.
+  const minLength = prefix.length + 8;
+  const targetLength = Math.min(Math.max(minLength, rawLength), MAX_REPLACEMENT_LENGTH);
   const base = `${prefix}${hex}`;
   if (targetLength <= base.length) return base.slice(0, targetLength);
   let out = base;
@@ -374,6 +376,8 @@ function redactStringPatterns(ctx: RedactorContext, input: string): string {
 
   if (FAST_SECRET_PREFILTER.test(result)) {
     for (const rule of SECRET_PATTERNS) {
+      if (rule.category === 'private_key' && !result.includes('-----END ')) continue;
+      if (rule.category === 'db_url' && !result.includes('@')) continue;
       rule.regex.lastIndex = 0;
       result = result.replace(rule.regex, (match) => {
         if (isRedactedPlaceholder(match)) return stash(match);
@@ -429,6 +433,13 @@ interface RedactFrame {
   pendingNestedString: boolean;
 }
 
+function isStaticMaskedNumber(value: number): boolean {
+  if (value === 0) return true;
+  const abs = Math.abs(value);
+  if (!Number.isInteger(abs)) return false;
+  return /^9{1,12}$/.test(String(abs));
+}
+
 function redactScalar(
   ctx: RedactorContext,
   value: unknown,
@@ -439,6 +450,9 @@ function redactScalar(
   }
   if (typeof value === 'number') {
     if (sensitiveKeyActive) {
+      if (ctx.mode === 'static-mask' && isStaticMaskedNumber(value)) {
+        return { value };
+      }
       recordRedaction(ctx, 'sensitive_key');
       return { value: redactNumericSecret(ctx, value) };
     }
@@ -827,6 +841,8 @@ export function scanStringForSecrets(text: string, path: string, hits: ResidualS
   const dbPlaceholderSpans = collectDbPlaceholderSpans(text);
   if (FAST_SECRET_PREFILTER.test(text)) {
     for (const rule of SECRET_PATTERNS) {
+      if (rule.category === 'private_key' && !text.includes('-----END ')) continue;
+      if (rule.category === 'db_url' && !text.includes('@')) continue;
       rule.regex.lastIndex = 0;
       let match = rule.regex.exec(text);
       while (match !== null) {

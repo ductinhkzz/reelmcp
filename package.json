@@ -15,7 +15,15 @@
     "format:check": "oxfmt --check .",
     "knip": "knip",
     "test": "vitest run",
+    "test:security": "vitest run packages/core/tests/security-regression.test.ts packages/transports/tests/transport-security.test.ts apps/cli/tests/diff-action.test.ts apps/cli/tests/studio-server.test.ts",
+    "test:fuzz": "FUZZ_ITERATIONS=1000 vitest run packages/core/tests/properties.fuzz.test.ts",
     "bench": "pnpm run build && node apps/cli/scripts/benchmark.mjs",
+    "bench:check": "pnpm run build && node apps/cli/scripts/benchmark.mjs --assert-budgets",
+    "demo:schema-gate": "node examples/01-breaking-schema-ci-gate/run.mjs",
+    "demo:chaos-agent": "node examples/02-seeded-chaos-retry-agent/run.mjs",
+    "demo:zero-leak": "node examples/03-zero-leak-canary-pipeline/run.mjs",
+    "demo:mcp-guard": "node examples/04-token-bloat-and-rugpull-guard/run.mjs",
+    "demo:all": "pnpm run build && pnpm run demo:schema-gate && pnpm run demo:chaos-agent && pnpm run demo:zero-leak && pnpm run demo:mcp-guard",
     "check": "pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run knip && pnpm run test"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 import { request as httpRequest } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -177,6 +177,67 @@ describe('hardened loopback Studio server', () => {
       expect(chaosRes.status).toBe(200);
       const sim = (await chaosRes.json()) as { outcomes: { injected: boolean }[] };
       expect(sim.outcomes[0]?.injected).toBe(true);
+
+      // Directory request -> SPA fallback 200 text/html (never 500 EISDIR)
+      await mkdir(join(dir, 'assets'));
+      const dirRes = await fetch(`${handle.baseUrl}/assets`);
+      expect(dirRes.status).toBe(200);
+      expect(dirRes.headers.get('content-type')).toContain('text/html');
+
+      // Symlink escape inside staticDir -> 404
+      const outside = await mkdtemp(join(tmpdir(), 'reelmcp-studio-outside-'));
+      tempDirs.push(outside);
+      const outsideFile = join(outside, 'secret.txt');
+      await writeFile(outsideFile, 'TOP_SECRET', 'utf8');
+      await symlink(outsideFile, join(dir, 'leak.txt'));
+      expect(await fetch(`${handle.baseUrl}/leak.txt`).then((r) => r.status)).toBe(404);
+
+      // Equal-length wrong token -> 401
+      const wrongToken = handle.token.endsWith('0')
+        ? `${handle.token.slice(0, -1)}1`
+        : `${handle.token.slice(0, -1)}0`;
+      expect(
+        await fetch(`${handle.baseUrl}/api/session`, {
+          headers: { 'X-ReelMcp-Token': wrongToken },
+        }).then((r) => r.status),
+      ).toBe(401);
+
+      // Sec-Fetch-Site: same-site -> 403
+      expect(
+        await fetch(`${handle.baseUrl}/api/verify`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Sec-Fetch-Site': 'same-site',
+            'X-ReelMcp-Token': handle.token,
+          },
+          body: JSON.stringify({ canaries: [] }),
+        }).then((r) => r.status),
+      ).toBe(403);
+
+      // Oversized body > 1 MiB -> 413 (via declared Content-Length to avoid undici EPIPE race)
+      const status413 = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: '127.0.0.1',
+            port: handle.port,
+            path: '/api/verify',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': String(1024 * 1024 + 64),
+              'X-ReelMcp-Token': handle.token,
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on('error', reject);
+        req.flushHeaders();
+      });
+      expect(status413).toBe(413);
     } finally {
       await handle.close();
     }

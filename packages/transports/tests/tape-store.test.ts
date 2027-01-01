@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -101,6 +101,39 @@ describe('transports adapters', () => {
     const aborted = new AbortController();
     aborted.abort();
     await expect(store.readTape(badJsonPath, aborted.signal)).rejects.toThrow(TapeStoreError);
+  });
+
+  it('never follows pre-existing target symlinks on writeTapeAtomic and enforces maxTapeBytes', async () => {
+    const dir = await makeTempDir();
+    const victimPath = join(dir, 'victim.txt');
+    const linkPath = join(dir, 'tape.mcp-tape.json');
+    await writeFile(victimPath, 'KEEP_ME_SAFE', 'utf8');
+    await symlink(victimPath, linkPath);
+
+    const crypto = new NodeCryptoPrf();
+    const session: McpTapeV1['session'] = {
+      protocolVersion: '2025-11-25',
+      transport: 'stdio',
+      serverInfo: { name: 'sym', version: '1.0.0' },
+      capabilitiesSnapshot: { tools: [], resources: [], prompts: [] },
+      redaction: { enabled: false, policyVersion: '1', mode: 'hmac-sha256', redactedCount: 0 },
+      entries: [],
+    };
+    const tape: McpTapeV1 = {
+      schemaVersion: '1.0',
+      digest: computeTapeDigest(session, crypto),
+      session,
+      telemetry: { recordedAt: '2027-01-01T00:00:00.000Z', totalDurationMs: 0, entryTimings: {} },
+    };
+
+    await new AtomicTapeStore().writeTapeAtomic(linkPath, tape, new AbortController().signal);
+    expect(await readFile(victimPath, 'utf8')).toBe('KEEP_ME_SAFE');
+    expect((await stat(linkPath)).mode & 0o777).toBe(0o600);
+
+    const tinyStore = new AtomicTapeStore({ maxTapeBytes: 16 });
+    await expect(tinyStore.readTape(linkPath, new AbortController().signal)).rejects.toThrow(
+      /maxTapeBytes/i,
+    );
   });
 
   it('supports abortable sleep in SystemClock', async () => {

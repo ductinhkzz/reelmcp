@@ -11,6 +11,7 @@ import {
   createReplayHarness,
   recordStdioSession,
   serveStdioReplay,
+  snapshotStdioServer,
   startHttpRecordProxy,
   startHttpReplayServer,
 } from '../src/index.js';
@@ -293,5 +294,97 @@ describe('stdio, Streamable HTTP & harness', () => {
       expect((retry.response.result as { value?: number }).value).toBe(42);
     }
     expect(harness.verify().passed).toBe(true);
+  });
+
+  it('snapshots live stdio server capabilities and supports all 7 chaos faults + callLog/reset in createReplayHarness', async () => {
+    const dir = await makeTempDir();
+    const tapePath = join(dir, 'snap.mcp-tape.json');
+    const mockSnapServer = `
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', (chunk) => {
+        for (const line of chunk.split('\\n').filter(Boolean)) {
+          const msg = JSON.parse(line);
+          if (msg.method === 'initialize') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-11-25', serverInfo: { name: 'snap-mcp', version: '1.2.3' } } }) + '\\n');
+          } else if (msg.method === 'tools/list') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'ping_tool', inputSchema: { type: 'object' } }] } }) + '\\n');
+          } else if (msg.method === 'resources/list') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resources: [] } }) + '\\n');
+          } else if (msg.method === 'prompts/list') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { prompts: [] } }) + '\\n');
+          }
+        }
+      });
+    `;
+
+    const tape = await snapshotStdioServer({
+      command: process.execPath,
+      args: ['-e', mockSnapServer],
+      tapePath,
+      secretKey: new TextEncoder().encode('snap-key'),
+      timeoutMs: 5_000,
+    });
+    expect(tape.session.serverInfo).toEqual({ name: 'snap-mcp', version: '1.2.3' });
+    expect(tape.session.capabilitiesSnapshot.tools).toHaveLength(1);
+
+    const harness = await createReplayHarness(tape, {
+      exhaustionPolicy: 'repeat-last',
+      chaos: {
+        seed: 'all-7',
+        rules: [
+          {
+            method: 'tools/call',
+            callIndices: [0],
+            fault: { kind: 'http_status', status: 429, retryAfterSec: 2 },
+          },
+          {
+            method: 'tools/call',
+            callIndices: [1],
+            fault: { kind: 'malformed_frame' },
+          },
+          {
+            method: 'tools/call',
+            callIndices: [2],
+            fault: { kind: 'stream_truncate', emitCount: 2 },
+          },
+          {
+            method: 'tools/call',
+            callIndices: [3],
+            fault: { kind: 'timeout_hang', hangMs: 500 },
+          },
+          {
+            method: 'tools/call',
+            callIndices: [4],
+            fault: { kind: 'jsonrpc_error', code: -32042, message: 'rpc fail' },
+          },
+          {
+            method: 'tools/call',
+            callIndices: [5],
+            fault: { kind: 'tool_error', message: 'tool fail' },
+          },
+          {
+            method: 'tools/call',
+            callIndices: [6],
+            fault: { kind: 'latency_spike', minMs: 15, maxMs: 20 },
+          },
+        ],
+      },
+    });
+
+    expect(harness.callTool('ping_tool').matched).toBe(false);
+    expect(harness.callTool('ping_tool').matched).toBe(false);
+    expect(harness.callTool('ping_tool').matched).toBe(false);
+    expect(harness.callTool('ping_tool').matched).toBe(false);
+    expect(harness.callTool('ping_tool').matched).toBe(false);
+    expect(harness.callTool('ping_tool').matched).toBe(true);
+    const t0 = performance.now();
+    await harness.callAsync('tools/call', { name: 'ping_tool', arguments: {} });
+    expect(performance.now() - t0).toBeGreaterThanOrEqual(10);
+
+    expect(harness.getStats().chaosInjectedCount).toBe(7);
+    expect(() => harness.expectToolCalled('ping_tool', 7)).not.toThrow();
+    expect(harness.getCallLog()).toHaveLength(7);
+    harness.reset();
+    expect(harness.getCallLog()).toHaveLength(0);
   });
 });

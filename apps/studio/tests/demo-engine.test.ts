@@ -1,6 +1,12 @@
+import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { BrowserCryptoPrf } from '../src/lib/browser-crypto';
-import { demoFetchSession, demoSimulateChaos, demoVerifyCanaries } from '../src/lib/demo-engine';
+import {
+  demoFetchSession,
+  demoLoadCustomTapeFromText,
+  demoSimulateChaos,
+  demoVerifyCanaries,
+} from '../src/lib/demo-engine';
 
 describe('Studio browser demo engine', () => {
   it('matches NIST SHA-256 and RFC HMAC-SHA256 test vectors in pure JS', () => {
@@ -41,5 +47,28 @@ describe('Studio browser demo engine', () => {
       ],
     });
     expect(sim.outcomes.some((o) => o.injected && o.ruleId === 'rate-limit')).toBe(true);
+
+    // Differential parity: BrowserCryptoPrf === node:crypto across block boundaries & >64B HMAC keys
+    const browserCrypto = new BrowserCryptoPrf();
+    for (const len of [0, 1, 55, 56, 63, 64, 65, 128, 1024]) {
+      const padded = new Uint8Array(len + 5);
+      for (let i = 0; i < padded.byteLength; i++) padded[i] = (i * 31 + len) & 0xff;
+      const view = padded.subarray(3, 3 + len);
+      const expected = createHash('sha256').update(view).digest('hex');
+      expect(browserCrypto.sha256Hex(view)).toBe(expected);
+    }
+    for (const keyLen of [0, 1, 32, 64, 65, 128]) {
+      const key = new Uint8Array(keyLen).fill(0x5a);
+      const msg = new Uint8Array(77).fill(0xa5);
+      const expectedHex = createHmac('sha256', key).update(msg).digest('hex');
+      const actualHex = Array.from(browserCrypto.hmacSha256(key, msg), (b) =>
+        b.toString(16).padStart(2, '0'),
+      ).join('');
+      expect(actualHex).toBe(expectedHex);
+    }
+
+    // Custom tape loader parses & replaces active demo tape cleanly
+    const loaded = demoLoadCustomTapeFromText(JSON.stringify(session.tape));
+    expect(loaded.tape.digest).toBe(session.tape.digest);
   });
 });

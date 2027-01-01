@@ -185,8 +185,62 @@ describe('redactor & verifyTape', () => {
 
     expect(first.value).toEqual(second.value);
     expect(typeof first.value.pin).toBe('number');
+    expect(first.value.pin).not.toBe(987654);
     expect(String(first.value.pin)).toHaveLength(6);
     expect(first.value.email).toBe(first.value.nested.email);
+  });
+
+  it('supports static-mask idempotency, caps >10KB self-re-redaction, and catches base64url/lowercase%xx canaries', () => {
+    const raw = {
+      pin: 123456,
+      secret: 'my-secret',
+      email: 'alice@example.org',
+    };
+    const m1 = redactValue(raw, testCrypto, SECRET_KEY, { mode: 'static-mask' });
+    const m2 = redactValue(m1.value, testCrypto, SECRET_KEY, { mode: 'static-mask' });
+    expect(m1.value.pin).toBe(999999);
+    expect(m2.value).toEqual(m1.value);
+    expect(m2.summary.redactedCount).toBe(0);
+
+    // 10 KB hostile sk- token must produce exactly 1 redaction and 0 residual hits (no self-re-redaction amplification!)
+    const giant = { token: ['sk', `-${'z'.repeat(10_000)}`].join('') };
+    const redGiant = redactValue(giant, testCrypto, SECRET_KEY);
+    expect(redGiant.summary.redactedCount).toBe(1);
+    expect(scanResidualSecrets(redGiant.value)).toHaveLength(0);
+
+    // Base64URL (unpadded) + lowercase %xx URL canary leaks
+    const canary = 'jwt+secret/value=1';
+    const lowerUrl = encodeURIComponent(canary).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+    const b64Url = Buffer.from(canary, 'utf8')
+      .toString('base64')
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/, '');
+    const session = {
+      ...buildLeakySession(),
+      entries: [
+        {
+          kind: 'notification' as const,
+          seq: 0,
+          direction: 'server->client' as const,
+          method: 'notifications/message',
+          params: { lowerUrl, b64Url },
+        },
+      ],
+      capabilitiesSnapshot: { tools: [], resources: [], prompts: [] },
+    };
+    const report = verifyTape(
+      {
+        schemaVersion: '1.0',
+        digest: asSha256Hex('0'.repeat(64)),
+        session,
+        telemetry: { recordedAt: '2027-01-01T00:00:00.000Z', totalDurationMs: 0, entryTimings: {} },
+      },
+      testCrypto,
+      { canaries: [canary], scanSecrets: false },
+    );
+    expect(report.passed).toBe(false);
+    expect(report.canaryLeakCount).toBeGreaterThanOrEqual(2);
   });
 
   it('detects tampered digests, residual secrets, and raw/url/base64 canary leaks', () => {

@@ -150,13 +150,17 @@ export function parseJsonRpcMessage(raw: unknown): Result<JsonRpcMessage, Schema
                   : { jsonrpc: '2.0', id, method },
               );
             }
-          } else {
-            return ok(
-              hasParams
-                ? { jsonrpc: '2.0', method, params: obj['params'] }
-                : { jsonrpc: '2.0', method },
-            );
+            return err({
+              code: 'VALIDATION_ERROR',
+              message: 'Invalid JSON-RPC 2.0 message',
+              issues: [{ path: 'id', message: 'id must be a string, integer, or null' }],
+            });
           }
+          return ok(
+            hasParams
+              ? { jsonrpc: '2.0', method, params: obj['params'] }
+              : { jsonrpc: '2.0', method },
+          );
         }
       } else if (hasId && isValidJsonRpcId(obj['id'])) {
         const id = obj['id'];

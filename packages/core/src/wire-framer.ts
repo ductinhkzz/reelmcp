@@ -189,6 +189,12 @@ class ByteQueue {
         ) {
           return pos - 3;
         }
+        if (this.hdrPrev1 === 0x0a && byte === 0x0a && this.hdrPrev2 !== 0x0d) {
+          throw new WireFramerError(
+            'INVALID_HEADER',
+            'Bare LF-LF header terminator is forbidden; use strict CRLF-CRLF',
+          );
+        }
         this.hdrPrev3 = this.hdrPrev2;
         this.hdrPrev2 = this.hdrPrev1;
         this.hdrPrev1 = byte;

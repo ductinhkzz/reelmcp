@@ -4,6 +4,7 @@ import { asMatchKey, asSha256Hex, type TapeSession } from '@ghost-alpha/reelmcp-
 import {
   CanonicalJsonError,
   canonicalJson,
+  canonicalJsonPretty,
   computeMatchKey,
   computeTapeDigest,
   stripVolatilePaths,
@@ -101,5 +102,15 @@ describe('canonicalJson & computeTapeDigest', () => {
       ['arguments.reqId'],
     );
     expect(k1).toBe(k2);
+  });
+
+  it('produces deterministic canonicalJsonPretty output and handles shared DAG objects', () => {
+    const shared = { x: 1, a: 2 };
+    const dag = { z: shared, b: shared };
+    const pretty = canonicalJsonPretty(dag, 2);
+    expect(pretty).toBe(
+      '{\n  "b": {\n    "a": 2,\n    "x": 1\n  },\n  "z": {\n    "a": 2,\n    "x": 1\n  }\n}',
+    );
+    expect(JSON.parse(pretty)).toEqual(dag);
   });
 });

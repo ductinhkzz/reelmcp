@@ -77,4 +77,47 @@ describe('WireFramer', () => {
     const utf8Framer = new WireFramer();
     expect(() => utf8Framer.push(badUtf8)).toThrow(WireFramerError);
   });
+
+  it('enforces strict CRLF, rejects duplicate/leading-zero Content-Length, handles BOM, and recovers after error', () => {
+    const framer = new WireFramer({ maxFrameBytes: 128 });
+    // Reject bare \n\n header terminator
+    expect(() => framer.push(encoder.encode('Content-Length: 2\n\n{}'))).toThrow(WireFramerError);
+    // Reject duplicate Content-Length
+    expect(() =>
+      framer.push(encoder.encode('Content-Length: 2\r\nContent-Length: 4\r\n\r\n')),
+    ).toThrow(WireFramerError);
+    // Reject leading-zero Content-Length
+    expect(() => framer.push(encoder.encode('Content-Length: 010\r\n\r\n'))).toThrow(
+      WireFramerError,
+    );
+    // Recover cleanly after errors and accept UTF-8 BOM + valid NDJSON frame
+    const bomFrame = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...encoder.encode('{"jsonrpc":"2.0","id":7,"method":"ping"}\n'),
+    ]);
+    const ok = framer.push(bomFrame);
+    expect(ok).toHaveLength(1);
+    expect(ok[0]?.message).toEqual({ jsonrpc: '2.0', id: 7, method: 'ping' });
+
+    // flush() errors on incomplete Content-Length body
+    const partial = new WireFramer();
+    partial.push(encoder.encode('Content-Length: 50\r\n\r\n{"a":1}'));
+    expect(() => partial.flush()).toThrow(WireFramerError);
+  });
+
+  it('frames a 1 MiB NDJSON payload fragmented in 256B chunks in O(N) time (< 200 ms)', () => {
+    const bodyText = `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { data: 'a'.repeat(1_024 * 1_000) } })}\n`;
+    const bytes = encoder.encode(bodyText);
+    const framer = new WireFramer({ maxFrameBytes: 2 * 1024 * 1024 });
+    const t0 = performance.now();
+    let count = 0;
+    for (let i = 0; i < bytes.byteLength; i += 256) {
+      count += framer.push(bytes.subarray(i, Math.min(i + 256, bytes.byteLength))).length;
+    }
+    count += framer.flush().length;
+    expect(count).toBe(1);
+    expect(performance.now() - t0).toBeLessThan(200);
+  });
 });

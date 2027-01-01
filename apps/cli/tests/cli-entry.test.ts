@@ -94,4 +94,51 @@ describe('CLI entrypoint & commands', () => {
     expect(leakRes.code).toBe(2);
     expect(JSON.parse(leakRes.out).canaryLeakCount).toBe(1);
   });
+
+  it('runs snapshot, diff --max-token-delta, and studio commands cleanly via compiled CLI', async () => {
+    const dir = await makeTempDir();
+    const snapPath = join(dir, 'snap.mcp-tape.json');
+    const mockSnap = `
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', (chunk) => {
+        for (const line of chunk.split('\\n').filter(Boolean)) {
+          const msg = JSON.parse(line);
+          if (msg.method === 'initialize') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-11-25', serverInfo: { name: 'e2e-cli', version: '1.0.0' } } }) + '\\n');
+          } else if (msg.method === 'tools/list') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'hello', inputSchema: { type: 'object' } }] } }) + '\\n');
+          } else if (msg.method === 'resources/list') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resources: [] } }) + '\\n');
+          } else if (msg.method === 'prompts/list') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { prompts: [] } }) + '\\n');
+          }
+        }
+      });
+    `;
+
+    const snapCode = await runCaptured([
+      'snapshot',
+      '--out',
+      snapPath,
+      '--',
+      process.execPath,
+      '-e',
+      mockSnap,
+    ]);
+    expect(snapCode.code).toBe(0);
+
+    const diffCode = await runCaptured([
+      'diff',
+      '--base',
+      snapPath,
+      '--candidate',
+      snapPath,
+      '--max-token-delta',
+      '0',
+    ]);
+    expect(diffCode.code).toBe(0);
+
+    const badFlag = await runCaptured(['unknown-cmd']);
+    expect(badFlag.code).toBe(1);
+  });
 });

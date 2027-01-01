@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   asMatchKey,
   asSha256Hex,
+  parseChaosConfig,
   parseJsonRpcMessage,
   parseMcpTapeV1,
   type McpTapeV1,
@@ -135,5 +136,80 @@ describe('contracts', () => {
         .ok,
     ).toBe(true);
     expect(parseJsonRpcMessage({ jsonrpc: '1.0', id: 1, method: 'ping' }).ok).toBe(false);
+    expect(
+      parseJsonRpcMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {},
+        error: { code: -32000, message: 'both' },
+      }).ok,
+    ).toBe(false);
+    expect(parseJsonRpcMessage({ jsonrpc: '2.0', id: 1.5, method: 'ping' }).ok).toBe(false);
+    expect(parseJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: '' }).ok).toBe(false);
+  });
+
+  it('validates parseChaosConfig boundaries across all 7 fault kinds', () => {
+    const valid = parseChaosConfig({
+      seed: 'seed-1',
+      rules: [
+        { fault: { kind: 'latency_spike', minMs: 0, maxMs: 50 } },
+        { fault: { kind: 'timeout_hang' } },
+        { fault: { kind: 'jsonrpc_error', code: -32001, message: 'err' } },
+        { fault: { kind: 'tool_error', message: 'fail' } },
+        { fault: { kind: 'http_status', status: 429, retryAfterSec: 1 } },
+        { fault: { kind: 'malformed_frame' } },
+        { fault: { kind: 'stream_truncate' } },
+      ],
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.value.rules[1]?.fault).toEqual({ kind: 'timeout_hang', hangMs: 30_000 });
+      expect(valid.value.rules[6]?.fault).toEqual({ kind: 'stream_truncate', emitCount: 1 });
+    }
+
+    expect(
+      parseChaosConfig({ seed: 'x', rules: [{ fault: { kind: 'http_status', status: 399 } }] }).ok,
+    ).toBe(false);
+    expect(
+      parseChaosConfig({ seed: 'x', rules: [{ fault: { kind: 'http_status', status: 600 } }] }).ok,
+    ).toBe(false);
+    expect(
+      parseChaosConfig({
+        seed: 'x',
+        rules: [{ probability: 1.1, fault: { kind: 'tool_error', message: 'x' } }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseChaosConfig({
+        seed: 'x',
+        rules: [{ callIndices: [-1], fault: { kind: 'tool_error', message: 'x' } }],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('enforces strict telemetry ISO recordedAt and numeric entryTimings keys', () => {
+    const badIso = {
+      ...buildValidTape(),
+      telemetry: { ...buildValidTape().telemetry, recordedAt: 'not-a-timestamp' },
+    };
+    expect(parseMcpTapeV1(badIso).ok).toBe(false);
+
+    const badTimingKey = {
+      ...buildValidTape(),
+      telemetry: {
+        ...buildValidTape().telemetry,
+        entryTimings: { 'leaked-secret': { startOffsetMs: 0, durationMs: 1 } },
+      },
+    };
+    expect(parseMcpTapeV1(badTimingKey).ok).toBe(false);
+
+    const staticMode = {
+      ...buildValidTape(),
+      session: {
+        ...buildValidTape().session,
+        redaction: { ...buildValidTape().session.redaction, mode: 'static-mask' as const },
+      },
+    };
+    expect(parseMcpTapeV1(staticMode).ok).toBe(true);
   });
 });

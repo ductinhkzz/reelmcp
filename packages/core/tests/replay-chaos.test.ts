@@ -1,6 +1,11 @@
 import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { asSha256Hex, type McpTapeV1, type TapeEntry } from '@ghost-alpha/reelmcp-contracts';
+import {
+  asMatchKey,
+  asSha256Hex,
+  type McpTapeV1,
+  type TapeEntry,
+} from '@ghost-alpha/reelmcp-contracts';
 import {
   ChaosEngine,
   ReplayMatcher,
@@ -251,5 +256,114 @@ describe('ReplayMatcher & ChaosEngine', () => {
     expect(tape.session.redaction.redactedCount).toBe(1);
     const ex = tape.session.entries[1];
     expect(ex?.kind === 'exchange' ? ex.emittedNotifications : []).toHaveLength(1);
+  });
+
+  it('supports redaction-aware round-trip replay (with and without shared key) and agent loop guard (-32009)', () => {
+    const secretKey = new TextEncoder().encode('shared-key-123');
+    const recorder = new TapeRecorderSession({ transport: 'stdio', clock: fakeClock });
+    recorder.onClientMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'lookup_user',
+        arguments: { email: 'alice@example.org', region: 'us-east' },
+      },
+    });
+    // Server-initiated request sharing id:1 MUST NOT hijack pending client request id:1!
+    recorder.onServerMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'sampling/createMessage',
+      params: { prompt: 'hello' },
+    });
+    recorder.onServerMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { found: true },
+    });
+    const tape = recorder.finalize(testCrypto, secretKey);
+
+    // 1. With shared key -> O(1) exact redacted match
+    const sharedMatcher = new ReplayMatcher(tape, {
+      redaction: { crypto: testCrypto, secretKey },
+    });
+    const m1 = sharedMatcher.match('tools/call', {
+      name: 'lookup_user',
+      arguments: { email: 'alice@example.org', region: 'us-east' },
+    });
+    expect(m1.matched).toBe(true);
+    if (m1.matched) expect(m1.response).toEqual({ status: 'result', result: { found: true } });
+
+    // 2. Without shared key (ephemeral key) -> template fallback matches redacted email while enforcing region!
+    const ephemeralMatcher = new ReplayMatcher(tape, { exhaustionPolicy: 'repeat-last' });
+    expect(
+      ephemeralMatcher.match('tools/call', {
+        name: 'lookup_user',
+        arguments: { email: 'alice@example.org', region: 'us-east' },
+      }).matched,
+    ).toBe(true);
+    expect(
+      ephemeralMatcher.match('tools/call', {
+        name: 'lookup_user',
+        arguments: { email: 'alice@example.org', region: 'eu-west' },
+      }).matched,
+    ).toBe(false);
+
+    // 3. Agent Loop Guard trips -32009 on repeated identical calls
+    const loopMatcher = new ReplayMatcher(tape, {
+      exhaustionPolicy: 'repeat-last',
+      maxConsecutiveIdenticalCalls: 2,
+    });
+    expect(loopMatcher.match('ping', {}).matched).toBe(true);
+    expect(loopMatcher.match('ping', {}).matched).toBe(true);
+    const tripped = loopMatcher.match('ping', {});
+    expect(tripped.matched).toBe(false);
+    if (!tripped.matched) expect(tripped.error.code).toBe(-32009);
+  });
+
+  it('cycles properly for > 80 duplicate keys in RingQueue and in fuzzy-subset mode', () => {
+    const entries = Array.from({ length: 80 }, (_, i) => ({
+      kind: 'exchange' as const,
+      seq: i,
+      direction: 'client->server' as const,
+      method: 'tools/call',
+      toolName: 'dup',
+      matchKey: asMatchKey('{"method":"tools/call","params":{"name":"dup"}}'),
+      request: { params: { name: 'dup' } },
+      response: { status: 'result' as const, result: { n: i } },
+      emittedNotifications: [],
+    }));
+    const tape = {
+      schemaVersion: '1.0' as const,
+      digest: asSha256Hex('0'.repeat(64)),
+      session: {
+        protocolVersion: '2025-11-25',
+        transport: 'stdio' as const,
+        serverInfo: { name: 's', version: '1' },
+        capabilitiesSnapshot: { tools: [], resources: [], prompts: [] },
+        redaction: {
+          enabled: false,
+          policyVersion: '1' as const,
+          mode: 'hmac-sha256' as const,
+          redactedCount: 0,
+        },
+        entries,
+      },
+      telemetry: { recordedAt: '2027-01-01T00:00:00.000Z', totalDurationMs: 0, entryTimings: {} },
+    };
+
+    const ringMatcher = new ReplayMatcher(tape, { exhaustionPolicy: 'cycle' });
+    for (let i = 0; i < 80; i++) ringMatcher.match('tools/call', { name: 'dup' });
+    const wrapped = ringMatcher.match('tools/call', { name: 'dup' });
+    expect(wrapped.matched && wrapped.entry.seq === 0).toBe(true);
+
+    const fuzzyMatcher = new ReplayMatcher(tape, {
+      matchMode: 'fuzzy-subset',
+      exhaustionPolicy: 'cycle',
+    });
+    for (let i = 0; i < 80; i++) fuzzyMatcher.match('tools/call', { name: 'dup' });
+    const fuzzyWrapped = fuzzyMatcher.match('tools/call', { name: 'dup' });
+    expect(fuzzyWrapped.matched && fuzzyWrapped.entry.seq === 0).toBe(true);
   });
 });

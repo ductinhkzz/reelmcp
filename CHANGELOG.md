@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2027-01-02
+
+### Added
+
+- **Automated OIDC Publishing & Provenance:** First automated GitHub Actions release publishing all 4 `@ghost-alpha/reelmcp*` packages to npm via OIDC Trusted Publishing (`--provenance`, zero long-lived `NPM_TOKEN` secrets) alongside checksummed GitHub Release artifacts (`SHA256SUMS.txt`).
+
 ## [0.1.0] - 2027-01-01
 
 ### Added

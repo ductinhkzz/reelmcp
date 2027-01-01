@@ -247,8 +247,8 @@ describe('ReplayMatcher & ChaosEngine', () => {
     );
     expect(tape.session.serverInfo).toEqual({ name: 'srv', version: '2.0.0' });
     expect(tape.telemetry.totalDurationMs).toBe(0);
-    // Redacts email in both request.params and its canonical matchKey string so zero leaks remain.
-    expect(tape.session.redaction.redactedCount).toBe(2);
+    // Redacts email once in request.params and recomputes canonical matchKey without double-counting.
+    expect(tape.session.redaction.redactedCount).toBe(1);
     const ex = tape.session.entries[1];
     expect(ex?.kind === 'exchange' ? ex.emittedNotifications : []).toHaveLength(1);
   });

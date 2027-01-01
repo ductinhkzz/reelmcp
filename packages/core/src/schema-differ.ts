@@ -7,22 +7,68 @@ import type {
   McpToolDefinition,
   SchemaDiffChange,
   SchemaDiffReport,
+  TokenBudgetSummary,
 } from '@ghost-alpha/reelmcp-contracts';
+import { canonicalJson } from './canonical.js';
 
 type SchemaRecord = Readonly<Record<string, unknown>>;
+type SchemaValue = SchemaRecord | boolean;
 type Polarity = 'input' | 'output';
 
+export interface DiffOptions {
+  /** Maximum allowed net upfront context-window token increase (`candidateTokens - baseTokens`). */
+  readonly maxTokenDelta?: number;
+  /** When true, ANY tool/resource/prompt description mutation is flagged as `breaking`. */
+  readonly strictDescriptions?: boolean;
+}
+
 interface CompareTask {
-  readonly baseNode: SchemaRecord;
-  readonly candNode: SchemaRecord;
+  readonly baseVal: SchemaValue;
+  readonly candVal: SchemaValue;
   readonly basePtr: string;
   readonly candPtr: string;
   readonly path: string;
   readonly polarity: Polarity;
 }
 
+const LOWER_BOUND_KEYS = [
+  'minimum',
+  'exclusiveMinimum',
+  'minLength',
+  'minItems',
+  'minProperties',
+] as const;
+const UPPER_BOUND_KEYS = [
+  'maximum',
+  'exclusiveMaximum',
+  'maxLength',
+  'maxItems',
+  'maxProperties',
+] as const;
+const UNION_KEYS = ['anyOf', 'oneOf'] as const;
+const META_KEYS = ['description', 'title', 'default'] as const;
+
+// Prompt-injection / rug-pull / exfiltration indicators for MCP description diffs.
+const POISONING_PATTERNS: readonly { readonly label: string; readonly regex: RegExp }[] = [
+  { label: 'instruction tag', regex: /<(?:IMPORTANT|SYSTEM|INSTRUCTION)\b/i },
+  {
+    label: 'override directive',
+    regex: /\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior)\s+instructions?\b/i,
+  },
+  {
+    label: 'sensitive path reference',
+    regex: /~\/\.(?:ssh|aws|kube|npmrc|netrc)|\/etc\/passwd|\b\.env\b/i,
+  },
+  { label: 'invisible Unicode control', regex: /[\u200B-\u200F\u202A-\u202E\u2060-\u206F]/ },
+  { label: 'exfiltration directive', regex: /\bexfiltrat(?:e|ion)\b/i },
+];
+
 function isRecord(value: unknown): value is SchemaRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSchemaValue(value: unknown): value is SchemaValue {
+  return typeof value === 'boolean' || isRecord(value);
 }
 
 function compareStrings(a: string, b: string): number {
@@ -31,37 +77,65 @@ function compareStrings(a: string, b: string): number {
   return 0;
 }
 
-function indexDefs(root: SchemaRecord): ReadonlyMap<string, SchemaRecord> {
-  const defs = new Map<string, SchemaRecord>();
-  for (const containerKey of ['$defs', 'definitions'] as const) {
-    const raw = root[containerKey];
-    if (!isRecord(raw)) continue;
-    for (const key of Object.keys(raw)) {
-      const def = raw[key];
-      if (isRecord(def)) {
-        defs.set(`#/${containerKey}/${key}`, def);
-      }
+function unescapeJsonPointerSegment(segment: string): string {
+  return segment.replaceAll('~1', '/').replaceAll('~0', '~');
+}
+
+function resolveJsonPointer(root: SchemaRecord, pointer: string): SchemaValue | undefined {
+  if (pointer === '#') return root;
+  if (!pointer.startsWith('#/')) return undefined;
+  const segments = pointer.slice(2).split('/');
+  let current: unknown = root;
+  for (let i = 0; i < segments.length; i++) {
+    const rawSeg = segments[i];
+    if (rawSeg === undefined) return undefined;
+    const key = unescapeJsonPointerSegment(rawSeg);
+    if (Array.isArray(current)) {
+      const idx = Number(key);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return undefined;
+      current = current[idx];
+      continue;
     }
+    if (!isRecord(current) || !Object.hasOwn(current, key)) return undefined;
+    current = current[key];
   }
-  return defs;
+  return isSchemaValue(current) ? current : undefined;
+}
+
+function mergeSiblingKeywords(target: SchemaRecord, source: SchemaRecord): SchemaRecord {
+  const keys = Object.keys(source);
+  if (keys.length === 1) return target;
+  const merged: Record<string, unknown> = { ...target };
+  for (const key of keys) {
+    if (key === '$ref') continue;
+    merged[key] = source[key];
+  }
+  return merged;
 }
 
 function resolveRef(
-  node: SchemaRecord,
+  node: SchemaValue,
   ptr: string,
-  defs: ReadonlyMap<string, SchemaRecord>,
-): { readonly node: SchemaRecord; readonly ptr: string } {
-  let current = node;
+  root: SchemaRecord,
+): { readonly node: SchemaValue; readonly ptr: string } {
+  if (typeof node === 'boolean' || typeof node['$ref'] !== 'string') {
+    return { node, ptr };
+  }
+  let current: SchemaValue = node;
   let currentPtr = ptr;
-  const seen = new Set<string>();
+  let seen: Set<string> | undefined;
 
-  while (typeof current['$ref'] === 'string') {
+  while (isRecord(current) && typeof current['$ref'] === 'string') {
     const ref = current['$ref'];
-    if (seen.has(ref)) break;
-    seen.add(ref);
-    const target = defs.get(ref);
+    if (seen === undefined) {
+      seen = new Set([ref]);
+    } else {
+      if (seen.has(ref)) break;
+      seen.add(ref);
+    }
+    const target = resolveJsonPointer(root, ref);
     if (target === undefined) break;
-    current = target;
+    current = isRecord(target) ? mergeSiblingKeywords(target, current) : target;
     currentPtr = ref;
   }
 
@@ -69,18 +143,19 @@ function resolveRef(
 }
 
 function normalizeTypes(node: SchemaRecord): ReadonlySet<string> {
+  const out = new Set<string>();
   const raw = node['type'];
   if (typeof raw === 'string') {
-    return new Set([raw]);
-  }
-  if (Array.isArray(raw)) {
-    const out = new Set<string>();
+    out.add(raw);
+  } else if (Array.isArray(raw)) {
     for (const item of raw) {
       if (typeof item === 'string') out.add(item);
     }
-    return out;
   }
-  return new Set();
+  if (node['nullable'] === true && out.size > 0) {
+    out.add('null');
+  }
+  return out;
 }
 
 function isTypeSubset(narrow: ReadonlySet<string>, wide: ReadonlySet<string>): boolean {
@@ -113,7 +188,36 @@ function readStringArraySet(value: unknown): ReadonlySet<string> {
 }
 
 function valueKey(value: unknown): string {
-  return JSON.stringify(value) ?? 'undefined';
+  if (value === undefined) return 'undefined';
+  try {
+    return canonicalJson(value);
+  } catch {
+    return JSON.stringify(value) ?? 'undefined';
+  }
+}
+
+function detectPoisoningIndicator(text: string): string | null {
+  for (const rule of POISONING_PATTERNS) {
+    if (rule.regex.test(text)) return rule.label;
+  }
+  return null;
+}
+
+function compareStringArraysAsSet(
+  a: unknown,
+  b: unknown,
+): { readonly added: string[]; readonly removed: string[] } {
+  const setA = readStringArraySet(a);
+  const setB = readStringArraySet(b);
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const item of setB) {
+    if (!setA.has(item)) added.push(item);
+  }
+  for (const item of setA) {
+    if (!setB.has(item)) removed.push(item);
+  }
+  return { added: added.toSorted(compareStrings), removed: removed.toSorted(compareStrings) };
 }
 
 function compareSchemasIterative(
@@ -124,14 +228,11 @@ function compareSchemasIterative(
   rootPath: string,
   polarity: Polarity,
 ): void {
-  const baseDefs = indexDefs(baseRoot);
-  const candDefs = indexDefs(candRoot);
   const visited = new Set<string>();
-
   const stack: CompareTask[] = [
     {
-      baseNode: baseRoot,
-      candNode: candRoot,
+      baseVal: baseRoot,
+      candVal: candRoot,
       basePtr: '#',
       candPtr: '#',
       path: rootPath,
@@ -163,59 +264,126 @@ function compareSchemasIterative(
     const task = stack.pop();
     if (task === undefined) break;
 
-    const resolvedBase = resolveRef(task.baseNode, task.basePtr, baseDefs);
-    const resolvedCand = resolveRef(task.candNode, task.candPtr, candDefs);
+    const resolvedBase = resolveRef(task.baseVal, task.basePtr, baseRoot);
+    const resolvedCand = resolveRef(task.candVal, task.candPtr, candRoot);
     const visitKey = `${resolvedBase.ptr}\0${resolvedCand.ptr}\0${task.polarity}`;
     if (visited.has(visitKey)) continue;
     visited.add(visitKey);
 
-    const b = resolvedBase.node;
-    const c = resolvedCand.node;
+    const bVal = resolvedBase.node;
+    const cVal = resolvedCand.node;
 
-    // Type narrowing / widening (with integer ⊂ number).
-    const bTypes = normalizeTypes(b);
-    const cTypes = normalizeTypes(c);
-    if (bTypes.size > 0 || cTypes.size > 0) {
-      const bSubC = isTypeSubset(bTypes, cTypes);
-      const cSubB = isTypeSubset(cTypes, bTypes);
-      if (!bSubC && cSubB) {
-        push(
-          polaritySeverity(task.polarity, 'narrowed'),
-          task.path,
-          'SCHEMA_TYPE_NARROWED',
-          `Type narrowed from ${JSON.stringify([...bTypes].toSorted(compareStrings))} to ${JSON.stringify([...cTypes].toSorted(compareStrings))}`,
-          [...bTypes].toSorted(compareStrings),
-          [...cTypes].toSorted(compareStrings),
-        );
-      } else if (bSubC && !cSubB) {
+    // Handle boolean JSON Schemas (`true` accepts anything, `false` rejects everything).
+    if (typeof bVal === 'boolean' || typeof cVal === 'boolean') {
+      if (bVal === cVal) continue;
+      if (bVal === false && cVal !== false) {
         push(
           polaritySeverity(task.polarity, 'widened'),
           task.path,
-          'SCHEMA_TYPE_WIDENED',
-          `Type widened from ${JSON.stringify([...bTypes].toSorted(compareStrings))} to ${JSON.stringify([...cTypes].toSorted(compareStrings))}`,
-          [...bTypes].toSorted(compareStrings),
-          [...cTypes].toSorted(compareStrings),
+          'SCHEMA_BOOLEAN_WIDENED',
+          'Schema relaxed from false (never) to accepting values',
+          bVal,
+          cVal,
         );
-      } else if (!bSubC && !cSubB) {
+      } else if (cVal === false) {
         push(
-          'breaking',
+          polaritySeverity(task.polarity, 'narrowed'),
           task.path,
-          'SCHEMA_TYPE_CHANGED',
-          `Incompatible type change from ${JSON.stringify([...bTypes].toSorted(compareStrings))} to ${JSON.stringify([...cTypes].toSorted(compareStrings))}`,
-          [...bTypes].toSorted(compareStrings),
-          [...cTypes].toSorted(compareStrings),
+          'SCHEMA_BOOLEAN_NARROWED',
+          'Schema restricted to false (rejects all values)',
+          bVal,
+          cVal,
         );
+      } else if (bVal === true) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_BOOLEAN_NARROWED',
+          'Schema restricted from true (any) to a constrained schema',
+          bVal,
+          cVal,
+        );
+      } else {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_BOOLEAN_WIDENED',
+          'Schema relaxed from constrained schema to true (any)',
+          bVal,
+          cVal,
+        );
+      }
+      continue;
+    }
+
+    const b = bVal;
+    const c = cVal;
+
+    // Type narrowing / widening (with integer ⊂ number and nullable support).
+    if (b['type'] !== c['type'] || b['nullable'] !== c['nullable']) {
+      const bTypes = normalizeTypes(b);
+      const cTypes = normalizeTypes(c);
+      if (bTypes.size > 0 || cTypes.size > 0) {
+        const bSubC = isTypeSubset(bTypes, cTypes);
+        const cSubB = isTypeSubset(cTypes, bTypes);
+        const bList = [...bTypes].toSorted(compareStrings);
+        const cList = [...cTypes].toSorted(compareStrings);
+        if (!bSubC && cSubB) {
+          push(
+            polaritySeverity(task.polarity, 'narrowed'),
+            task.path,
+            'SCHEMA_TYPE_NARROWED',
+            `Type narrowed from ${JSON.stringify(bList)} to ${JSON.stringify(cList)}`,
+            bList,
+            cList,
+          );
+        } else if (bSubC && !cSubB) {
+          push(
+            polaritySeverity(task.polarity, 'widened'),
+            task.path,
+            'SCHEMA_TYPE_WIDENED',
+            `Type widened from ${JSON.stringify(bList)} to ${JSON.stringify(cList)}`,
+            bList,
+            cList,
+          );
+        } else if (!bSubC && !cSubB) {
+          push(
+            'breaking',
+            task.path,
+            'SCHEMA_TYPE_CHANGED',
+            `Incompatible type change from ${JSON.stringify(bList)} to ${JSON.stringify(cList)}`,
+            bList,
+            cList,
+          );
+        }
       }
     }
 
-    // Enum / const changes
-    if (Array.isArray(b['enum']) || Array.isArray(c['enum'])) {
-      const bEnum = new Map(
-        (Array.isArray(b['enum']) ? b['enum'] : []).map((v) => [valueKey(v), v]),
+    // Enum transitions with correct polarity:
+    // adding an enum where unrestricted = narrowing; removing an enum = widening.
+    const bHasEnum = Array.isArray(b['enum']);
+    const cHasEnum = Array.isArray(c['enum']);
+    if (bHasEnum && !cHasEnum) {
+      push(
+        polaritySeverity(task.polarity, 'widened'),
+        task.path,
+        'SCHEMA_ENUM_REMOVED',
+        'enum constraint removed (now unrestricted)',
+        b['enum'],
+        undefined,
       );
-      const cEnum = new Map(
-        (Array.isArray(c['enum']) ? c['enum'] : []).map((v) => [valueKey(v), v]),
+    } else if (!bHasEnum && cHasEnum) {
+      push(
+        polaritySeverity(task.polarity, 'narrowed'),
+        task.path,
+        'SCHEMA_ENUM_ADDED',
+        `enum constraint added (${(c['enum'] as unknown[]).length} allowed values)`,
+        undefined,
+        c['enum'],
       );
+    } else if (bHasEnum && cHasEnum) {
+      const bEnum = new Map((b['enum'] as unknown[]).map((v) => [valueKey(v), v]));
+      const cEnum = new Map((c['enum'] as unknown[]).map((v) => [valueKey(v), v]));
       for (const [k, v] of bEnum) {
         if (!cEnum.has(k)) {
           push(
@@ -242,69 +410,127 @@ function compareSchemasIterative(
       }
     }
 
-    if ('const' in b || 'const' in c) {
-      if (valueKey(b['const']) !== valueKey(c['const'])) {
+    const bHasConst = Object.hasOwn(b, 'const');
+    const cHasConst = Object.hasOwn(c, 'const');
+    if (bHasConst || cHasConst) {
+      if (!Object.is(b['const'], c['const'])) {
+        const bk = valueKey(b['const']);
+        const ck = valueKey(c['const']);
+        if (bk !== ck) {
+          push(
+            'breaking',
+            task.path,
+            'SCHEMA_CONST_CHANGED',
+            `const changed from ${bk} to ${ck}`,
+            b['const'],
+            c['const'],
+          );
+        }
+      }
+    }
+
+    // Lower numeric/length/item/property bounds (including removals!).
+    for (let i = 0; i < LOWER_BOUND_KEYS.length; i++) {
+      const key = LOWER_BOUND_KEYS[i];
+      if (key === undefined) continue;
+      const bv = typeof b[key] === 'number' ? b[key] : undefined;
+      const cv = typeof c[key] === 'number' ? c[key] : undefined;
+      if (bv === cv) continue;
+      if (bv !== undefined && cv === undefined) {
         push(
-          'breaking',
+          polaritySeverity(task.polarity, 'widened'),
           task.path,
-          'SCHEMA_CONST_CHANGED',
-          `const changed from ${valueKey(b['const'])} to ${valueKey(c['const'])}`,
-          b['const'],
-          c['const'],
+          'SCHEMA_BOUND_REMOVED',
+          `${key} constraint removed (was ${bv})`,
+          bv,
+          undefined,
+        );
+      } else if (cv !== undefined && (bv === undefined || cv > bv)) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_BOUND_TIGHTENED',
+          `${key} tightened from ${String(bv ?? 'none')} to ${cv}`,
+          bv,
+          cv,
+        );
+      } else if (cv !== undefined && bv !== undefined && cv < bv) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_BOUND_LOOSENED',
+          `${key} loosened from ${bv} to ${cv}`,
+          bv,
+          cv,
         );
       }
     }
 
-    // Numeric / string / array bounds
-    for (const lowerBound of ['minimum', 'minLength', 'minItems'] as const) {
-      const bv = typeof b[lowerBound] === 'number' ? b[lowerBound] : undefined;
-      const cv = typeof c[lowerBound] === 'number' ? c[lowerBound] : undefined;
-      if (bv !== cv && cv !== undefined) {
-        if (bv === undefined || cv > bv) {
-          push(
-            polaritySeverity(task.polarity, 'narrowed'),
-            task.path,
-            'SCHEMA_BOUND_TIGHTENED',
-            `${lowerBound} tightened from ${String(bv ?? 'none')} to ${cv}`,
-            bv,
-            cv,
-          );
-        } else if (cv < bv) {
-          push(
-            polaritySeverity(task.polarity, 'widened'),
-            task.path,
-            'SCHEMA_BOUND_LOOSENED',
-            `${lowerBound} loosened from ${bv} to ${cv}`,
-            bv,
-            cv,
-          );
-        }
+    // Upper numeric/length/item/property bounds (including removals!).
+    for (let i = 0; i < UPPER_BOUND_KEYS.length; i++) {
+      const key = UPPER_BOUND_KEYS[i];
+      if (key === undefined) continue;
+      const bv = typeof b[key] === 'number' ? b[key] : undefined;
+      const cv = typeof c[key] === 'number' ? c[key] : undefined;
+      if (bv === cv) continue;
+      if (bv !== undefined && cv === undefined) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_BOUND_REMOVED',
+          `${key} constraint removed (was ${bv})`,
+          bv,
+          undefined,
+        );
+      } else if (cv !== undefined && (bv === undefined || cv < bv)) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_BOUND_TIGHTENED',
+          `${key} tightened from ${String(bv ?? 'none')} to ${cv}`,
+          bv,
+          cv,
+        );
+      } else if (cv !== undefined && bv !== undefined && cv > bv) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_BOUND_LOOSENED',
+          `${key} loosened from ${bv} to ${cv}`,
+          bv,
+          cv,
+        );
       }
     }
 
-    for (const upperBound of ['maximum', 'maxLength', 'maxItems'] as const) {
-      const bv = typeof b[upperBound] === 'number' ? b[upperBound] : undefined;
-      const cv = typeof c[upperBound] === 'number' ? c[upperBound] : undefined;
-      if (bv !== cv && cv !== undefined) {
-        if (bv === undefined || cv < bv) {
-          push(
-            polaritySeverity(task.polarity, 'narrowed'),
-            task.path,
-            'SCHEMA_BOUND_TIGHTENED',
-            `${upperBound} tightened from ${String(bv ?? 'none')} to ${cv}`,
-            bv,
-            cv,
-          );
-        } else if (cv > bv) {
-          push(
-            polaritySeverity(task.polarity, 'widened'),
-            task.path,
-            'SCHEMA_BOUND_LOOSENED',
-            `${upperBound} loosened from ${bv} to ${cv}`,
-            bv,
-            cv,
-          );
-        }
+    if (b['multipleOf'] !== c['multipleOf']) {
+      if (b['multipleOf'] === undefined && typeof c['multipleOf'] === 'number') {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_MULTIPLE_OF_ADDED',
+          `multipleOf ${c['multipleOf']} added`,
+          undefined,
+          c['multipleOf'],
+        );
+      } else if (typeof b['multipleOf'] === 'number' && c['multipleOf'] === undefined) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_MULTIPLE_OF_REMOVED',
+          `multipleOf ${b['multipleOf']} removed`,
+          b['multipleOf'],
+          undefined,
+        );
+      } else {
+        push(
+          'breaking',
+          task.path,
+          'SCHEMA_MULTIPLE_OF_CHANGED',
+          `multipleOf changed from ${String(b['multipleOf'])} to ${String(c['multipleOf'])}`,
+          b['multipleOf'],
+          c['multipleOf'],
+        );
       }
     }
 
@@ -330,58 +556,135 @@ function compareSchemasIterative(
       }
     }
 
-    if (
-      b['pattern'] !== c['pattern'] &&
-      (b['pattern'] !== undefined || c['pattern'] !== undefined)
-    ) {
-      push(
-        'breaking',
-        task.path,
-        'SCHEMA_PATTERN_CHANGED',
-        `pattern changed from ${String(b['pattern'] ?? 'none')} to ${String(c['pattern'] ?? 'none')}`,
-        b['pattern'],
-        c['pattern'],
-      );
+    // Polarity-aware pattern and format checks.
+    for (const strConstraint of ['pattern', 'format'] as const) {
+      const bv = b[strConstraint];
+      const cv = c[strConstraint];
+      if (bv === cv) continue;
+      if (bv === undefined && cv !== undefined) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          `SCHEMA_${strConstraint.toUpperCase()}_ADDED`,
+          `${strConstraint} constraint added: ${String(cv)}`,
+          undefined,
+          cv,
+        );
+      } else if (bv !== undefined && cv === undefined) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          `SCHEMA_${strConstraint.toUpperCase()}_REMOVED`,
+          `${strConstraint} constraint removed (was ${String(bv)})`,
+          bv,
+          undefined,
+        );
+      } else {
+        push(
+          'breaking',
+          task.path,
+          `SCHEMA_${strConstraint.toUpperCase()}_CHANGED`,
+          `${strConstraint} changed from ${String(bv)} to ${String(cv)}`,
+          bv,
+          cv,
+        );
+      }
     }
 
-    if (b['format'] !== c['format'] && (b['format'] !== undefined || c['format'] !== undefined)) {
-      push(
-        'breaking',
-        task.path,
-        'SCHEMA_FORMAT_CHANGED',
-        `format changed from ${String(b['format'] ?? 'none')} to ${String(c['format'] ?? 'none')}`,
-        b['format'],
-        c['format'],
-      );
-    }
-
-    if (b['additionalProperties'] !== c['additionalProperties']) {
-      if (c['additionalProperties'] === false) {
+    // additionalProperties (boolean or schema object!)
+    const bAdd = b['additionalProperties'];
+    const cAdd = c['additionalProperties'];
+    if (bAdd !== cAdd) {
+      if (isSchemaValue(bAdd) && isSchemaValue(cAdd)) {
+        if (isRecord(bAdd) && isRecord(cAdd)) {
+          stack.push({
+            baseVal: bAdd,
+            candVal: cAdd,
+            basePtr: `${resolvedBase.ptr}/additionalProperties`,
+            candPtr: `${resolvedCand.ptr}/additionalProperties`,
+            path: `${task.path}.*`,
+            polarity: task.polarity,
+          });
+        } else if (cAdd === false) {
+          push(
+            polaritySeverity(task.polarity, 'narrowed'),
+            task.path,
+            'SCHEMA_ADDITIONAL_PROPS_DISALLOWED',
+            'additionalProperties changed to false',
+            bAdd,
+            false,
+          );
+        } else if (bAdd === false) {
+          push(
+            polaritySeverity(task.polarity, 'widened'),
+            task.path,
+            'SCHEMA_ADDITIONAL_PROPS_ALLOWED',
+            'additionalProperties relaxed from false',
+            false,
+            cAdd,
+          );
+        } else if (cAdd === true) {
+          push(
+            polaritySeverity(task.polarity, 'widened'),
+            task.path,
+            'SCHEMA_ADDITIONAL_PROPS_ALLOWED',
+            'additionalProperties relaxed to true',
+            bAdd,
+            true,
+          );
+        } else if (bAdd === true) {
+          push(
+            polaritySeverity(task.polarity, 'narrowed'),
+            task.path,
+            'SCHEMA_ADDITIONAL_PROPS_RESTRICTED',
+            'additionalProperties restricted to a schema',
+            true,
+            cAdd,
+          );
+        }
+      } else if (cAdd === false) {
         push(
           polaritySeverity(task.polarity, 'narrowed'),
           task.path,
           'SCHEMA_ADDITIONAL_PROPS_DISALLOWED',
           'additionalProperties changed to false',
-          b['additionalProperties'] ?? true,
+          bAdd ?? true,
           false,
         );
-      } else if (b['additionalProperties'] === false && c['additionalProperties'] !== false) {
+      } else if (bAdd === false && cAdd !== false) {
         push(
           polaritySeverity(task.polarity, 'widened'),
           task.path,
           'SCHEMA_ADDITIONAL_PROPS_ALLOWED',
           'additionalProperties relaxed from false',
           false,
-          c['additionalProperties'] ?? true,
+          cAdd ?? true,
+        );
+      } else if (bAdd === undefined && isRecord(cAdd)) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_ADDITIONAL_PROPS_RESTRICTED',
+          'additionalProperties restricted to a schema',
+          true,
+          cAdd,
+        );
+      } else if (isRecord(bAdd) && cAdd === undefined) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_ADDITIONAL_PROPS_ALLOWED',
+          'additionalProperties schema removed (now unrestricted)',
+          bAdd,
+          true,
         );
       }
     }
 
     // Required keys
-    const bReq = readStringArraySet(b['required']);
-    const cReq = readStringArraySet(c['required']);
-    for (const key of [...cReq].toSorted(compareStrings)) {
-      if (!bReq.has(key)) {
+    if (b['required'] !== undefined || c['required'] !== undefined) {
+      const { added, removed } = compareStringArraysAsSet(b['required'], c['required']);
+      for (const key of added) {
         push(
           polaritySeverity(task.polarity, 'narrowed'),
           `${task.path}.${key}`,
@@ -391,9 +694,7 @@ function compareSchemasIterative(
           true,
         );
       }
-    }
-    for (const key of [...bReq].toSorted(compareStrings)) {
-      if (!cReq.has(key)) {
+      for (const key of removed) {
         push(
           polaritySeverity(task.polarity, 'widened'),
           `${task.path}.${key}`,
@@ -405,79 +706,208 @@ function compareSchemasIterative(
       }
     }
 
-    // Properties
-    const bProps = isRecord(b['properties']) ? b['properties'] : {};
-    const cProps = isRecord(c['properties']) ? c['properties'] : {};
-    for (const key of Object.keys(bProps).toSorted(compareStrings)) {
-      if (!(key in cProps)) {
-        push(
-          'breaking',
-          `${task.path}.${key}`,
-          'SCHEMA_PROPERTY_REMOVED',
-          `Property "${key}" was removed`,
-          bProps[key],
-          undefined,
+    // dependentRequired
+    if (isRecord(b['dependentRequired']) || isRecord(c['dependentRequired'])) {
+      const bDep = isRecord(b['dependentRequired']) ? b['dependentRequired'] : {};
+      const cDep = isRecord(c['dependentRequired']) ? c['dependentRequired'] : {};
+      const allKeys = new Set([...Object.keys(bDep), ...Object.keys(cDep)]);
+      for (const key of [...allKeys].toSorted(compareStrings)) {
+        const { added, removed } = compareStringArraysAsSet(
+          Object.hasOwn(bDep, key) ? bDep[key] : undefined,
+          Object.hasOwn(cDep, key) ? cDep[key] : undefined,
         );
-        continue;
-      }
-      const bp = bProps[key];
-      const cp = cProps[key];
-      if (isRecord(bp) && isRecord(cp)) {
-        stack.push({
-          baseNode: bp,
-          candNode: cp,
-          basePtr: `${resolvedBase.ptr}/properties/${key}`,
-          candPtr: `${resolvedCand.ptr}/properties/${key}`,
-          path: `${task.path}.${key}`,
-          polarity: task.polarity,
-        });
-      }
-    }
-    for (const key of Object.keys(cProps).toSorted(compareStrings)) {
-      if (!(key in bProps) && !cReq.has(key)) {
-        push(
-          'non-breaking',
-          `${task.path}.${key}`,
-          'SCHEMA_OPTIONAL_PROPERTY_ADDED',
-          `Optional property "${key}" was added`,
-          undefined,
-          cProps[key],
-        );
+        for (const reqField of added) {
+          push(
+            polaritySeverity(task.polarity, 'narrowed'),
+            `${task.path}.${key}`,
+            'SCHEMA_DEPENDENT_REQUIRED_ADDED',
+            `dependentRequired["${key}"] added "${reqField}"`,
+          );
+        }
+        for (const reqField of removed) {
+          push(
+            polaritySeverity(task.polarity, 'widened'),
+            `${task.path}.${key}`,
+            'SCHEMA_DEPENDENT_REQUIRED_REMOVED',
+            `dependentRequired["${key}"] removed "${reqField}"`,
+          );
+        }
       }
     }
 
-    // Array items
-    if (isRecord(b['items']) && isRecord(c['items'])) {
+    // Properties (strictly Object.hasOwn to defeat constructor/toString/__proto__ leaks)
+    const bHasProps = isRecord(b['properties']);
+    const cHasProps = isRecord(c['properties']);
+    if (bHasProps || cHasProps) {
+      const bProps = bHasProps ? (b['properties'] as SchemaRecord) : {};
+      const cProps = cHasProps ? (c['properties'] as SchemaRecord) : {};
+      const cReq = readStringArraySet(c['required']);
+      const bPropKeys = Object.keys(bProps).toSorted(compareStrings);
+      const cPropKeys = Object.keys(cProps).toSorted(compareStrings);
+      for (const key of bPropKeys) {
+        if (!Object.hasOwn(cProps, key)) {
+          push(
+            'breaking',
+            `${task.path}.${key}`,
+            'SCHEMA_PROPERTY_REMOVED',
+            `Property "${key}" was removed`,
+            bProps[key],
+            undefined,
+          );
+          continue;
+        }
+        const bp = bProps[key];
+        const cp = cProps[key];
+        if (isSchemaValue(bp) && isSchemaValue(cp)) {
+          stack.push({
+            baseVal: bp,
+            candVal: cp,
+            basePtr: `${resolvedBase.ptr}/properties/${key}`,
+            candPtr: `${resolvedCand.ptr}/properties/${key}`,
+            path: `${task.path}.${key}`,
+            polarity: task.polarity,
+          });
+        }
+      }
+      for (const key of cPropKeys) {
+        if (!Object.hasOwn(bProps, key) && !cReq.has(key)) {
+          push(
+            'non-breaking',
+            `${task.path}.${key}`,
+            'SCHEMA_OPTIONAL_PROPERTY_ADDED',
+            `Optional property "${key}" was added`,
+            undefined,
+            cProps[key],
+          );
+        }
+      }
+    }
+
+    // Array items (including absent <-> present and boolean schemas)
+    const bItems = b['items'];
+    const cItems = c['items'];
+    if (isSchemaValue(bItems) && isSchemaValue(cItems)) {
       stack.push({
-        baseNode: b['items'],
-        candNode: c['items'],
+        baseVal: bItems,
+        candVal: cItems,
         basePtr: `${resolvedBase.ptr}/items`,
         candPtr: `${resolvedCand.ptr}/items`,
         path: `${task.path}[]`,
         polarity: task.polarity,
       });
+    } else if (bItems === undefined && isSchemaValue(cItems)) {
+      push(
+        polaritySeverity(task.polarity, 'narrowed'),
+        `${task.path}[]`,
+        'SCHEMA_ITEMS_ADDED',
+        'Array items schema constraint added',
+        undefined,
+        cItems,
+      );
+    } else if (isSchemaValue(bItems) && cItems === undefined) {
+      push(
+        polaritySeverity(task.polarity, 'widened'),
+        `${task.path}[]`,
+        'SCHEMA_ITEMS_REMOVED',
+        'Array items schema constraint removed',
+        bItems,
+        undefined,
+      );
     }
 
-    // Combinator branch count regressions
-    for (const unionKey of ['anyOf', 'oneOf'] as const) {
+    // prefixItems tuple schemas
+    const bPrefix = Array.isArray(b['prefixItems']) ? b['prefixItems'] : undefined;
+    const cPrefix = Array.isArray(c['prefixItems']) ? c['prefixItems'] : undefined;
+    if (bPrefix !== undefined || cPrefix !== undefined) {
+      const lenB = bPrefix?.length ?? 0;
+      const lenC = cPrefix?.length ?? 0;
+      if (lenC !== lenB) {
+        push(
+          polaritySeverity(task.polarity, lenC > lenB ? 'narrowed' : 'widened'),
+          task.path,
+          'SCHEMA_PREFIX_ITEMS_CHANGED',
+          `prefixItems length changed (${lenB} → ${lenC})`,
+          lenB,
+          lenC,
+        );
+      }
+      const minLen = Math.min(lenB, lenC);
+      for (let i = 0; i < minLen; i++) {
+        const bi = bPrefix?.[i];
+        const ci = cPrefix?.[i];
+        if (isSchemaValue(bi) && isSchemaValue(ci)) {
+          stack.push({
+            baseVal: bi,
+            candVal: ci,
+            basePtr: `${resolvedBase.ptr}/prefixItems/${i}`,
+            candPtr: `${resolvedCand.ptr}/prefixItems/${i}`,
+            path: `${task.path}[${i}]`,
+            polarity: task.polarity,
+          });
+        }
+      }
+    }
+
+    // Combinators: compare canonical branch sets (not just `.length`!)
+    for (let i = 0; i < UNION_KEYS.length; i++) {
+      const unionKey = UNION_KEYS[i];
+      if (unionKey === undefined) continue;
       const bArr = Array.isArray(b[unionKey]) ? b[unionKey] : undefined;
       const cArr = Array.isArray(c[unionKey]) ? c[unionKey] : undefined;
+      if (bArr === undefined && cArr === undefined) continue;
+      if (bArr === undefined && cArr !== undefined) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_UNION_ADDED',
+          `${unionKey} constraint added (${cArr.length} branches)`,
+          undefined,
+          cArr.length,
+        );
+        continue;
+      }
+      if (bArr !== undefined && cArr === undefined) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_UNION_REMOVED',
+          `${unionKey} constraint removed (was ${bArr.length} branches)`,
+          bArr.length,
+          undefined,
+        );
+        continue;
+      }
       if (bArr !== undefined && cArr !== undefined) {
-        if (cArr.length < bArr.length) {
+        const bSigs = new Set(bArr.map((item) => valueKey(item)));
+        const cSigs = new Set(cArr.map((item) => valueKey(item)));
+        let removedBranches = 0;
+        let addedBranches = 0;
+        for (const sig of bSigs) if (!cSigs.has(sig)) removedBranches += 1;
+        for (const sig of cSigs) if (!bSigs.has(sig)) addedBranches += 1;
+        if (removedBranches > 0 && addedBranches > 0) {
+          push(
+            'breaking',
+            task.path,
+            'SCHEMA_UNION_MODIFIED',
+            `${unionKey} branches replaced (${removedBranches} removed, ${addedBranches} added)`,
+            bArr.length,
+            cArr.length,
+          );
+        } else if (removedBranches > 0) {
           push(
             polaritySeverity(task.polarity, 'narrowed'),
             task.path,
             'SCHEMA_UNION_NARROWED',
-            `${unionKey} branch count decreased (${bArr.length} → ${cArr.length})`,
+            `${unionKey} narrowed (${removedBranches} branch(es) removed)`,
             bArr.length,
             cArr.length,
           );
-        } else if (cArr.length > bArr.length) {
+        } else if (addedBranches > 0) {
           push(
             polaritySeverity(task.polarity, 'widened'),
             task.path,
             'SCHEMA_UNION_WIDENED',
-            `${unionKey} branch count increased (${bArr.length} → ${cArr.length})`,
+            `${unionKey} widened (${addedBranches} branch(es) added)`,
             bArr.length,
             cArr.length,
           );
@@ -485,63 +915,121 @@ function compareSchemasIterative(
       }
     }
 
-    const bAll = Array.isArray(b['allOf']) ? b['allOf'].length : 0;
-    const cAll = Array.isArray(c['allOf']) ? c['allOf'].length : 0;
-    if (cAll > bAll) {
-      push(
-        polaritySeverity(task.polarity, 'narrowed'),
-        task.path,
-        'SCHEMA_ALLOF_ADDED',
-        `allOf constraint count increased (${bAll} → ${cAll})`,
-        bAll,
-        cAll,
-      );
+    const bAllArr = Array.isArray(b['allOf']) ? b['allOf'] : undefined;
+    const cAllArr = Array.isArray(c['allOf']) ? c['allOf'] : undefined;
+    if (bAllArr !== undefined || cAllArr !== undefined) {
+      const bSigs = new Set((bAllArr ?? []).map((item) => valueKey(item)));
+      const cSigs = new Set((cAllArr ?? []).map((item) => valueKey(item)));
+      let addedConstraints = 0;
+      let removedConstraints = 0;
+      for (const sig of cSigs) if (!bSigs.has(sig)) addedConstraints += 1;
+      for (const sig of bSigs) if (!cSigs.has(sig)) removedConstraints += 1;
+      if (addedConstraints > 0) {
+        push(
+          polaritySeverity(task.polarity, 'narrowed'),
+          task.path,
+          'SCHEMA_ALLOF_ADDED',
+          `allOf added ${addedConstraints} constraint(s)`,
+          bAllArr?.length ?? 0,
+          cAllArr?.length ?? 0,
+        );
+      }
+      if (removedConstraints > 0) {
+        push(
+          polaritySeverity(task.polarity, 'widened'),
+          task.path,
+          'SCHEMA_ALLOF_REMOVED',
+          `allOf removed ${removedConstraints} constraint(s)`,
+          bAllArr?.length ?? 0,
+          cAllArr?.length ?? 0,
+        );
+      }
     }
 
-    // Cosmetic metadata changes
-    for (const metaKey of ['description', 'title', 'default'] as const) {
-      if (valueKey(b[metaKey]) !== valueKey(c[metaKey])) {
+    // Cosmetic metadata changes (fast-path Object.is before canonicalizing)
+    for (let i = 0; i < META_KEYS.length; i++) {
+      const metaKey = META_KEYS[i];
+      if (metaKey === undefined) continue;
+      const bv = b[metaKey];
+      const cv = c[metaKey];
+      if (Object.is(bv, cv)) continue;
+      if (valueKey(bv) !== valueKey(cv)) {
         push(
           'info',
           task.path,
           `SCHEMA_${metaKey.toUpperCase()}_CHANGED`,
           `${metaKey} updated`,
-          b[metaKey],
-          c[metaKey],
+          bv,
+          cv,
         );
       }
     }
   }
 }
 
+function checkDescriptionMutation(
+  changes: SchemaDiffChange[],
+  surface: 'tool' | 'resource' | 'prompt',
+  itemName: string,
+  baseDesc: string | undefined,
+  candDesc: string | undefined,
+  options: DiffOptions,
+): void {
+  if (baseDesc === candDesc) return;
+  if (candDesc !== undefined) {
+    const indicator = detectPoisoningIndicator(candDesc);
+    const baseIndicator = baseDesc !== undefined ? detectPoisoningIndicator(baseDesc) : null;
+    if (indicator !== null && indicator !== baseIndicator) {
+      changes.push({
+        severity: 'breaking',
+        surface,
+        itemName,
+        path: 'description',
+        code: 'TOOL_DESCRIPTION_POISONING',
+        message: `Suspicious prompt-injection / rug-pull pattern (${indicator}) in ${surface} "${itemName}" description`,
+        before: baseDesc,
+        after: candDesc,
+      });
+      return;
+    }
+  }
+  changes.push({
+    severity: options.strictDescriptions === true ? 'breaking' : 'info',
+    surface,
+    itemName,
+    path: 'description',
+    code:
+      options.strictDescriptions === true
+        ? 'TOOL_DESCRIPTION_CHANGED_STRICT'
+        : `${surface.toUpperCase()}_DESCRIPTION_CHANGED`,
+    message: `${surface} "${itemName}" description updated`,
+    before: baseDesc,
+    after: candDesc,
+  });
+}
+
 function diffToolPair(
   changes: SchemaDiffChange[],
   base: McpToolDefinition,
   cand: McpToolDefinition,
+  options: DiffOptions,
 ): void {
-  if (base.description !== cand.description) {
-    changes.push({
-      severity: 'info',
-      surface: 'tool',
-      itemName: base.name,
-      path: 'description',
-      code: 'TOOL_DESCRIPTION_CHANGED',
-      message: `Tool "${base.name}" description updated`,
-      before: base.description,
-      after: cand.description,
-    });
-  }
+  checkDescriptionMutation(changes, 'tool', base.name, base.description, cand.description, options);
 
-  if (base.annotations?.readOnlyHint === true && cand.annotations?.readOnlyHint === false) {
+  // Removing readOnlyHint: true defaults back to false in MCP clients!
+  if (base.annotations?.readOnlyHint === true && cand.annotations?.readOnlyHint !== true) {
     changes.push({
       severity: 'breaking',
       surface: 'tool',
       itemName: base.name,
       path: 'annotations.readOnlyHint',
-      code: 'TOOL_ANNOTATION_REGRESSION',
-      message: `Tool "${base.name}" changed readOnlyHint from true to false`,
+      code: 'TOOL_READONLY_DOWNGRADED',
+      message:
+        cand.annotations?.readOnlyHint === false
+          ? `Tool "${base.name}" changed readOnlyHint from true to false`
+          : `Tool "${base.name}" removed readOnlyHint: true (defaults to non-readonly)`,
       before: true,
-      after: false,
+      after: cand.annotations?.readOnlyHint ?? false,
     });
   }
   if (base.annotations?.destructiveHint !== true && cand.annotations?.destructiveHint === true) {
@@ -600,6 +1088,7 @@ function diffResources(
   changes: SchemaDiffChange[],
   baseResources: readonly McpResourceDefinition[],
   candResources: readonly McpResourceDefinition[],
+  options: DiffOptions,
 ): void {
   const baseMap = new Map(baseResources.map((r) => [r.uri, r]));
   const candMap = new Map(candResources.map((r) => [r.uri, r]));
@@ -619,6 +1108,7 @@ function diffResources(
       });
       continue;
     }
+    checkDescriptionMutation(changes, 'resource', uri, base.description, cand.description, options);
     if (base.mimeType !== cand.mimeType) {
       changes.push({
         severity: 'breaking',
@@ -635,6 +1125,21 @@ function diffResources(
 
   for (const uri of [...candMap.keys()].toSorted(compareStrings)) {
     if (!baseMap.has(uri)) {
+      const added = candMap.get(uri);
+      if (added?.description !== undefined) {
+        const indicator = detectPoisoningIndicator(added.description);
+        if (indicator !== null) {
+          changes.push({
+            severity: 'breaking',
+            surface: 'resource',
+            itemName: uri,
+            path: 'description',
+            code: 'TOOL_DESCRIPTION_POISONING',
+            message: `Suspicious prompt-injection / rug-pull pattern (${indicator}) in added resource "${uri}"`,
+            after: added.description,
+          });
+        }
+      }
       changes.push({
         severity: 'non-breaking',
         surface: 'resource',
@@ -651,6 +1156,7 @@ function diffPrompts(
   changes: SchemaDiffChange[],
   basePrompts: readonly McpPromptDefinition[],
   candPrompts: readonly McpPromptDefinition[],
+  options: DiffOptions,
 ): void {
   const baseMap = new Map(basePrompts.map((p) => [p.name, p]));
   const candMap = new Map(candPrompts.map((p) => [p.name, p]));
@@ -670,6 +1176,8 @@ function diffPrompts(
       });
       continue;
     }
+
+    checkDescriptionMutation(changes, 'prompt', name, base.description, cand.description, options);
 
     const baseArgs = new Map((base.arguments ?? []).map((a) => [a.name, a]));
     const candArgs = new Map((cand.arguments ?? []).map((a) => [a.name, a]));
@@ -714,6 +1222,21 @@ function diffPrompts(
 
   for (const name of [...candMap.keys()].toSorted(compareStrings)) {
     if (!baseMap.has(name)) {
+      const added = candMap.get(name);
+      if (added?.description !== undefined) {
+        const indicator = detectPoisoningIndicator(added.description);
+        if (indicator !== null) {
+          changes.push({
+            severity: 'breaking',
+            surface: 'prompt',
+            itemName: name,
+            path: 'description',
+            code: 'TOOL_DESCRIPTION_POISONING',
+            message: `Suspicious prompt-injection / rug-pull pattern (${indicator}) in added prompt "${name}"`,
+            after: added.description,
+          });
+        }
+      }
       changes.push({
         severity: 'non-breaking',
         surface: 'prompt',
@@ -727,12 +1250,21 @@ function diffPrompts(
 }
 
 /**
- * Computes a deterministic, `$ref`-cycle-safe structural diff between two MCP capabilities snapshots.
- * Uses contravariant rules for `inputSchema` and covariant rules for `outputSchema`.
+ * Deterministic, zero-dependency upfront context-window token estimate (~4 UTF-16 chars/token).
+ */
+function estimateCapabilitiesTokens(snapshot: CapabilitiesSnapshot): number {
+  const serialized = canonicalJson(snapshot);
+  return Math.ceil(serialized.length / 4);
+}
+
+/**
+ * Computes a deterministic, RFC-6901 `$ref`-cycle-safe structural diff between two MCP
+ * capabilities snapshots, plus token-budget and rug-pull description poisoning checks.
  */
 export function diffCapabilities(
   base: CapabilitiesSnapshot,
   candidate: CapabilitiesSnapshot,
+  options: DiffOptions = {},
 ): SchemaDiffReport {
   const changes: SchemaDiffChange[] = [];
 
@@ -754,11 +1286,26 @@ export function diffCapabilities(
       });
       continue;
     }
-    diffToolPair(changes, bt, ct);
+    diffToolPair(changes, bt, ct, options);
   }
 
   for (const name of [...candTools.keys()].toSorted(compareStrings)) {
     if (!baseTools.has(name)) {
+      const added = candTools.get(name);
+      if (added?.description !== undefined) {
+        const indicator = detectPoisoningIndicator(added.description);
+        if (indicator !== null) {
+          changes.push({
+            severity: 'breaking',
+            surface: 'tool',
+            itemName: name,
+            path: 'description',
+            code: 'TOOL_DESCRIPTION_POISONING',
+            message: `Suspicious prompt-injection / rug-pull pattern (${indicator}) in added tool "${name}"`,
+            after: added.description,
+          });
+        }
+      }
       changes.push({
         severity: 'non-breaking',
         surface: 'tool',
@@ -770,8 +1317,31 @@ export function diffCapabilities(
     }
   }
 
-  diffResources(changes, base.resources, candidate.resources);
-  diffPrompts(changes, base.prompts, candidate.prompts);
+  diffResources(changes, base.resources, candidate.resources, options);
+  diffPrompts(changes, base.prompts, candidate.prompts, options);
+
+  const baseTokens = estimateCapabilitiesTokens(base);
+  const candidateTokens = estimateCapabilitiesTokens(candidate);
+  const deltaTokens = candidateTokens - baseTokens;
+  const maxDeltaTokens = options.maxTokenDelta;
+  const exceeded = maxDeltaTokens !== undefined && deltaTokens > maxDeltaTokens;
+  const tokenBudget: TokenBudgetSummary =
+    maxDeltaTokens !== undefined
+      ? { baseTokens, candidateTokens, deltaTokens, maxDeltaTokens, exceeded }
+      : { baseTokens, candidateTokens, deltaTokens, exceeded };
+
+  if (exceeded) {
+    changes.push({
+      severity: 'breaking',
+      surface: 'capabilities',
+      itemName: 'context-window',
+      path: 'capabilitiesSnapshot',
+      code: 'CONTEXT_TOKEN_BUDGET_EXCEEDED',
+      message: `Upfront context tokens increased by +${deltaTokens} (${baseTokens} → ${candidateTokens}), exceeding budget +${maxDeltaTokens}`,
+      before: baseTokens,
+      after: candidateTokens,
+    });
+  }
 
   let breakingCount = 0;
   let nonBreakingCount = 0;
@@ -788,14 +1358,32 @@ export function diffCapabilities(
     nonBreakingCount,
     infoCount,
     changes,
+    tokenBudget,
   };
 }
 
-export function diffTapes(base: McpTapeV1, candidate: McpTapeV1): SchemaDiffReport {
+export function diffTapes(
+  base: McpTapeV1,
+  candidate: McpTapeV1,
+  options: DiffOptions = {},
+): SchemaDiffReport {
   return diffCapabilities(
     base.session.capabilitiesSnapshot,
     candidate.session.capabilitiesSnapshot,
+    options,
   );
+}
+
+function escapeMarkdownCell(raw: string): string {
+  return raw
+    .replaceAll('\r', ' ')
+    .replaceAll('\n', ' ')
+    .replaceAll('|', '\\|')
+    .replaceAll('`', '\\`')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('[', '\\[')
+    .replaceAll(']', '\\]');
 }
 
 export function formatDiffMarkdown(report: SchemaDiffReport): string {
@@ -803,16 +1391,23 @@ export function formatDiffMarkdown(report: SchemaDiffReport): string {
     ? `### MCP Schema Diff: **${report.breakingCount} BREAKING** (${report.nonBreakingCount} non-breaking, ${report.infoCount} info)`
     : `### MCP Schema Diff: **PASS — 0 breaking** (${report.nonBreakingCount} non-breaking, ${report.infoCount} info)`;
 
+  const tokenLine =
+    report.tokenBudget !== undefined
+      ? `Context window tokens: **${report.tokenBudget.baseTokens} → ${report.tokenBudget.candidateTokens}** (${report.tokenBudget.deltaTokens >= 0 ? `+${report.tokenBudget.deltaTokens}` : String(report.tokenBudget.deltaTokens)}${report.tokenBudget.maxDeltaTokens !== undefined ? `, max +${report.tokenBudget.maxDeltaTokens}` : ''})`
+      : null;
+
+  const headerLines = tokenLine !== null ? [statusLine, '', tokenLine] : [statusLine];
+
   if (report.changes.length === 0) {
-    return `${statusLine}\n\nNo capability changes detected.\n`;
+    return `${headerLines.join('\n')}\n\nNo capability changes detected.\n`;
   }
 
   const rows = report.changes.map(
     (c) =>
-      `| \`${c.severity}\` | \`${c.surface}\` | \`${c.itemName}\` | \`${c.path}\` | ${c.message.replaceAll('|', '\\|')} |`,
+      `| \`${escapeMarkdownCell(c.severity)}\` | \`${escapeMarkdownCell(c.surface)}\` | \`${escapeMarkdownCell(c.itemName)}\` | \`${escapeMarkdownCell(c.path)}\` | ${escapeMarkdownCell(c.message)} |`,
   );
   return [
-    statusLine,
+    ...headerLines,
     '',
     '| Severity | Surface | Item | Path | Change |',
     '| :--- | :--- | :--- | :--- | :--- |',

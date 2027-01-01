@@ -12,6 +12,22 @@ export type ChaosDecision =
       readonly resolvedLatencyMs?: number;
     };
 
+type GlobMatcher =
+  | { readonly kind: 'any' }
+  | { readonly kind: 'exact'; readonly value: string }
+  | { readonly kind: 'prefix'; readonly value: string }
+  | { readonly kind: 'suffix'; readonly value: string }
+  | { readonly kind: 'glob'; readonly pattern: string };
+
+interface CompiledChaosRule {
+  readonly ruleId: string;
+  readonly method: string | undefined;
+  readonly toolMatcher: GlobMatcher | null;
+  readonly callIndexSet: ReadonlySet<number> | null;
+  readonly probability: number | undefined;
+  readonly fault: ChaosFault;
+}
+
 /**
  * Deterministic `mulberry32` PRNG step returning a uniform float in `[0, 1)`.
  */
@@ -54,42 +70,91 @@ function matchGlob(pattern: string, value: string): boolean {
   return p === pattern.length;
 }
 
+function compileGlob(raw: string): GlobMatcher {
+  if (raw === '*') return { kind: 'any' };
+  const firstStar = raw.indexOf('*');
+  if (firstStar === -1) return { kind: 'exact', value: raw };
+  const lastStar = raw.lastIndexOf('*');
+  if (firstStar === lastStar) {
+    if (firstStar === raw.length - 1) return { kind: 'prefix', value: raw.slice(0, -1) };
+    if (firstStar === 0) return { kind: 'suffix', value: raw.slice(1) };
+  }
+  return { kind: 'glob', pattern: raw };
+}
+
+function testGlob(matcher: GlobMatcher, value: string): boolean {
+  switch (matcher.kind) {
+    case 'any':
+      return true;
+    case 'exact':
+      return value === matcher.value;
+    case 'prefix':
+      return value.startsWith(matcher.value);
+    case 'suffix':
+      return value.endsWith(matcher.value);
+    case 'glob':
+      return matchGlob(matcher.pattern, value);
+  }
+}
+
 /**
  * Seeded deterministic chaos/fault injection engine for reproducible CI resilience testing.
+ * Precompiles tool globs & call index sets and skips HMAC calls for unconditional rules.
  */
 export class ChaosEngine {
   private readonly seedBytes: Uint8Array;
+  private readonly rules: readonly CompiledChaosRule[];
 
   constructor(
-    private readonly config: ChaosConfig,
+    config: ChaosConfig,
     private readonly crypto: CryptoPrfPort,
   ) {
     this.seedBytes = UTF8_ENCODER.encode(config.seed);
+    this.rules = config.rules.map((rule, i) => ({
+      ruleId: rule.id ?? `rule-${i}`,
+      method: rule.method,
+      toolMatcher: rule.toolPattern !== undefined ? compileGlob(rule.toolPattern) : null,
+      callIndexSet: rule.callIndices !== undefined ? new Set(rule.callIndices) : null,
+      probability: rule.probability,
+      fault: rule.fault,
+    }));
   }
 
   evaluate(method: string, toolName: string | undefined, callIndex: number): ChaosDecision {
-    for (let i = 0; i < this.config.rules.length; i++) {
-      const rule = this.config.rules[i];
+    for (let i = 0; i < this.rules.length; i++) {
+      const rule = this.rules[i];
       if (rule === undefined) continue;
       if (rule.method !== undefined && rule.method !== method) continue;
-      if (rule.toolPattern !== undefined) {
-        if (toolName === undefined || !matchGlob(rule.toolPattern, toolName)) continue;
+      if (rule.toolMatcher !== null) {
+        if (toolName === undefined || !testGlob(rule.toolMatcher, toolName)) continue;
       }
-      if (rule.callIndices !== undefined && !rule.callIndices.includes(callIndex)) continue;
+      if (rule.callIndexSet !== null && !rule.callIndexSet.has(callIndex)) continue;
 
-      const ruleId = rule.id ?? `rule-${i}`;
-      const draw = this.deriveUnitFloat(ruleId, method, toolName, callIndex);
-      if (rule.probability !== undefined && draw >= rule.probability) continue;
+      if (rule.probability !== undefined) {
+        if (rule.probability <= 0) continue;
+        if (rule.probability < 1) {
+          const draw = this.deriveUnitFloat(rule.ruleId, method, toolName, callIndex);
+          if (draw >= rule.probability) continue;
+        }
+      }
 
       if (rule.fault.kind === 'latency_spike') {
         const min = Math.min(rule.fault.minMs, rule.fault.maxMs);
         const max = Math.max(rule.fault.minMs, rule.fault.maxMs);
-        const latencyDraw = this.deriveUnitFloat(`${ruleId}:latency`, method, toolName, callIndex);
+        if (min === max) {
+          return { kind: 'inject', ruleId: rule.ruleId, fault: rule.fault, resolvedLatencyMs: min };
+        }
+        const latencyDraw = this.deriveUnitFloat(
+          `${rule.ruleId}:latency`,
+          method,
+          toolName,
+          callIndex,
+        );
         const resolvedLatencyMs = min + Math.floor(latencyDraw * (max - min + 1));
-        return { kind: 'inject', ruleId, fault: rule.fault, resolvedLatencyMs };
+        return { kind: 'inject', ruleId: rule.ruleId, fault: rule.fault, resolvedLatencyMs };
       }
 
-      return { kind: 'inject', ruleId, fault: rule.fault };
+      return { kind: 'inject', ruleId: rule.ruleId, fault: rule.fault };
     }
 
     return { kind: 'pass' };

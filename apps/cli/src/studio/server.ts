@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +11,7 @@ import {
   type SchemaDiffReport,
   type VerifyReport,
 } from '@ghost-alpha/reelmcp-contracts';
-import { ChaosEngine, ReplayMatcher, diffTapes, verifyTape } from '@ghost-alpha/reelmcp-core';
+import { ChaosEngine, diffTapes, verifyTape } from '@ghost-alpha/reelmcp-core';
 import { NodeCryptoPrf } from '@ghost-alpha/reelmcp-transports';
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -66,9 +66,11 @@ function sendJson(
   body: unknown,
   closeConnection = false,
 ): void {
+  const payload = JSON.stringify(body);
   res.writeHead(status, {
     ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(Buffer.byteLength(payload)),
     ...(closeConnection ? { Connection: 'close' } : {}),
   });
   if (closeConnection) {
@@ -76,7 +78,7 @@ function sendJson(
       res.socket?.destroy();
     });
   }
-  res.end(JSON.stringify(body));
+  res.end(payload);
 }
 
 function constantTimeEquals(expected: string, actual: string): boolean {
@@ -125,6 +127,9 @@ function resolveContainedExistingFile(staticRootReal: string, relPath: string): 
     if (candidateReal !== staticRootReal && !candidateReal.startsWith(prefix)) {
       return null;
     }
+    if (!statSync(candidateReal).isFile()) {
+      return null;
+    }
     return candidateReal;
   } catch {
     return null;
@@ -132,6 +137,15 @@ function resolveContainedExistingFile(staticRootReal: string, relPath: string): 
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
+  const contentLengthHeader = req.headers['content-length'];
+  if (typeof contentLengthHeader === 'string') {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      req.pause();
+      throw new PayloadTooLargeError();
+    }
+  }
+
   const chunks: Buffer[] = [];
   let total = 0;
   let exceeded = false;
@@ -141,6 +155,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
       if (total > MAX_BODY_BYTES) {
         if (!exceeded) {
           exceeded = true;
+          req.pause();
           reject(new PayloadTooLargeError());
         }
         return;
@@ -184,6 +199,16 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
   const initialVerify: VerifyReport = verifyTape(options.tape, crypto);
   const initialDiff: SchemaDiffReport | null =
     options.baseTape !== undefined ? diffTapes(options.baseTape, options.tape) : null;
+  const sessionPayloadBuffer = Buffer.from(
+    JSON.stringify({
+      tape: options.tape,
+      baseTape: options.baseTape ?? null,
+      verifyReport: initialVerify,
+      diffReport: initialDiff,
+    }),
+    'utf8',
+  );
+  const exchangeEntries = options.tape.session.entries.filter((e) => e.kind === 'exchange');
 
   const server = createServer((req, res) => {
     void (async () => {
@@ -202,7 +227,13 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
         return;
       }
 
-      const reqUrl = new URL(rawUrl, `http://${DEFAULT_HOST}:${boundPort}`);
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(rawUrl, `http://${DEFAULT_HOST}:${boundPort}`);
+      } catch {
+        sendJson(res, 400, { error: 'Malformed request URL' });
+        return;
+      }
 
       if (reqUrl.pathname.startsWith('/api/')) {
         if (
@@ -221,12 +252,12 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
         }
 
         if (req.method === 'GET' && reqUrl.pathname === '/api/session') {
-          sendJson(res, 200, {
-            tape: options.tape,
-            baseTape: options.baseTape ?? null,
-            verifyReport: initialVerify,
-            diffReport: initialDiff,
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': String(sessionPayloadBuffer.byteLength),
           });
+          res.end(sessionPayloadBuffer);
           return;
         }
 
@@ -264,40 +295,36 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
             return;
           }
           const engine = new ChaosEngine(parsedChaos.value, crypto);
-          const matcher = new ReplayMatcher(options.tape, { matchMode: 'canonical-args' });
           const callCounts = new Map<string, number>();
-          const outcomes = options.tape.session.entries
-            .filter((e) => e.kind === 'exchange')
-            .map((entry) => {
-              const key =
-                entry.toolName !== undefined ? `${entry.method}:${entry.toolName}` : entry.method;
-              const callIndex = callCounts.get(key) ?? 0;
-              callCounts.set(key, callIndex + 1);
-              const decision = engine.evaluate(entry.method, entry.toolName, callIndex);
-              if (decision.kind === 'inject') {
-                matcher.recordChaosInjection();
-                return {
-                  seq: entry.seq,
-                  method: entry.method,
-                  toolName: entry.toolName ?? null,
-                  callIndex,
-                  injected: true,
-                  ruleId: decision.ruleId,
-                  fault: decision.fault,
-                  resolvedLatencyMs: decision.resolvedLatencyMs ?? null,
-                };
-              }
+          const outcomes = exchangeEntries.map((entry) => {
+            const key =
+              entry.toolName !== undefined ? `${entry.method}:${entry.toolName}` : entry.method;
+            const callIndex = callCounts.get(key) ?? 0;
+            callCounts.set(key, callIndex + 1);
+            const decision = engine.evaluate(entry.method, entry.toolName, callIndex);
+            if (decision.kind === 'inject') {
               return {
                 seq: entry.seq,
                 method: entry.method,
                 toolName: entry.toolName ?? null,
                 callIndex,
-                injected: false,
-                ruleId: null,
-                fault: null,
-                resolvedLatencyMs: null,
+                injected: true,
+                ruleId: decision.ruleId,
+                fault: decision.fault,
+                resolvedLatencyMs: decision.resolvedLatencyMs ?? null,
               };
-            });
+            }
+            return {
+              seq: entry.seq,
+              method: entry.method,
+              toolName: entry.toolName ?? null,
+              callIndex,
+              injected: false,
+              ruleId: null,
+              fault: null,
+              resolvedLatencyMs: null,
+            };
+          });
           sendJson(res, 200, { seed: parsedChaos.value.seed, outcomes });
           return;
         }
@@ -321,7 +348,6 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
         return;
       }
 
-      // Serve SPA index only for extensionless client routes, never for missing/escaped asset paths.
       if (extname(relPath) !== '') {
         sendJson(res, 404, { error: 'Asset not found' });
         return;
@@ -351,15 +377,19 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
     });
   });
 
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+
   await new Promise<void>((resolvePromise, reject) => {
     server.once('error', reject);
     server.listen(options.port ?? 4343, DEFAULT_HOST, () => {
       server.removeListener('error', reject);
+      boundPort = (server.address() as AddressInfo).port;
       resolvePromise();
     });
   });
 
-  boundPort = (server.address() as AddressInfo).port;
   const baseUrl = `http://${DEFAULT_HOST}:${boundPort}`;
 
   return {
@@ -367,9 +397,11 @@ export async function startStudioServer(options: StudioServerOptions): Promise<S
     baseUrl,
     port: boundPort,
     token,
-    close: () =>
-      new Promise<void>((resolvePromise, reject) => {
+    close: () => {
+      server.closeIdleConnections();
+      return new Promise<void>((resolvePromise, reject) => {
         server.close((err) => (err ? reject(err) : resolvePromise()));
-      }),
+      });
+    },
   };
 }

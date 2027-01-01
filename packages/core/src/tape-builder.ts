@@ -10,16 +10,24 @@ import type {
   TapeEntry,
   TapeSession,
 } from '@ghost-alpha/reelmcp-contracts';
-import { computeMatchKey } from './canonical.js';
+import { asMatchKey } from '@ghost-alpha/reelmcp-contracts/brand';
+import { compileIgnorePaths, type CompiledIgnoreTrie } from './canonical.js';
 import type { ClockPort, CryptoPrfPort } from './ports.js';
 import { redactTapeSession } from './redactor.js';
 
+const DEFAULT_MAX_PENDING_REQUESTS = 10_000;
+const PLACEHOLDER_MATCH_KEY = asMatchKey('{"pending":true}');
+
 interface PendingRequest {
+  readonly idKey: string;
   readonly method: string;
   readonly toolName?: string;
   readonly params?: unknown;
+  readonly progressTokenKey?: string;
   readonly startOffsetMs: number;
   readonly notifications: RecordedNotification[];
+  prev: PendingRequest | null;
+  next: PendingRequest | null;
 }
 
 function compareByKey<T>(items: readonly T[], keyOf: (item: T) => string): T[] {
@@ -39,48 +47,127 @@ function extractToolName(method: string, params: unknown): string | undefined {
   return typeof name === 'string' && name.length > 0 ? name : undefined;
 }
 
+function extractRequestProgressToken(params: unknown): string | undefined {
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) return undefined;
+  const meta = (params as Record<string, unknown>)['_meta'];
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined;
+  const token = (meta as Record<string, unknown>)['progressToken'];
+  if (typeof token === 'string' || (typeof token === 'number' && Number.isFinite(token))) {
+    return `${typeof token}:${String(token)}`;
+  }
+  return undefined;
+}
+
+function extractNotificationProgressToken(params: unknown): string | undefined {
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) return undefined;
+  const token = (params as Record<string, unknown>)['progressToken'];
+  if (typeof token === 'string' || (typeof token === 'number' && Number.isFinite(token))) {
+    return `${typeof token}:${String(token)}`;
+  }
+  return undefined;
+}
+
+function isValidToolDef(raw: unknown): raw is McpToolDefinition {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  return (
+    typeof rec['name'] === 'string' &&
+    rec['name'].length > 0 &&
+    typeof rec['inputSchema'] === 'object' &&
+    rec['inputSchema'] !== null &&
+    !Array.isArray(rec['inputSchema'])
+  );
+}
+
+function isValidResourceDef(raw: unknown): raw is McpResourceDefinition {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  return (
+    typeof rec['uri'] === 'string' &&
+    rec['uri'].length > 0 &&
+    typeof rec['name'] === 'string' &&
+    rec['name'].length > 0
+  );
+}
+
+function isValidPromptDef(raw: unknown): raw is McpPromptDefinition {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  return typeof rec['name'] === 'string' && rec['name'].length > 0;
+}
+
 export interface TapeRecorderOptions {
   readonly transport: 'stdio' | 'streamable-http';
   readonly clock: ClockPort;
   readonly ignoreArgPaths?: readonly string[];
+  readonly maxPendingRequests?: number;
 }
 
 /**
- * Correlates live JSON-RPC 2.0 requests, streaming notifications, and responses into
- * a canonical, redacted `.mcp-tape.json` v1 cassette.
+ * Correlates live JSON-RPC 2.0 requests, streaming progress notifications (by `progressToken`
+ * with `O(1)` tail-pointer fallback), and responses into a canonical, redacted `.mcp-tape.json` v1 cassette.
  */
 export class TapeRecorderSession {
   private readonly startMs: number;
   private readonly recordedAtIso: string;
-  private readonly ignoreArgPaths: readonly string[];
+  private readonly ignoreTrie: CompiledIgnoreTrie;
+  private readonly maxPendingRequests: number;
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly pendingByProgressToken = new Map<string, PendingRequest>();
+  private headPending: PendingRequest | null = null;
+  private tailPending: PendingRequest | null = null;
+
   private readonly entries: TapeEntry[] = [];
   private readonly entryTimings: Record<string, { startOffsetMs: number; durationMs: number }> = {};
 
   private protocolVersion = '2025-11-25';
   private serverInfo: { name: string; version: string } = { name: 'unknown', version: '0.0.0' };
-  private tools: McpToolDefinition[] = [];
-  private resources: McpResourceDefinition[] = [];
-  private prompts: McpPromptDefinition[] = [];
+  private readonly toolsByName = new Map<string, McpToolDefinition>();
+  private readonly resourcesByUri = new Map<string, McpResourceDefinition>();
+  private readonly promptsByName = new Map<string, McpPromptDefinition>();
 
   constructor(private readonly options: TapeRecorderOptions) {
     this.startMs = options.clock.nowMs();
     this.recordedAtIso = options.clock.isoNow();
-    this.ignoreArgPaths = options.ignoreArgPaths ?? [];
+    this.ignoreTrie = compileIgnorePaths(options.ignoreArgPaths ?? []);
+    this.maxPendingRequests = options.maxPendingRequests ?? DEFAULT_MAX_PENDING_REQUESTS;
   }
 
   onClientMessage(message: JsonRpcMessage): void {
     if (!('method' in message)) return;
     if ('id' in message && message.id !== null) {
       const idKey = `${typeof message.id}:${String(message.id)}`;
+      const existing = this.pending.get(idKey);
+      if (existing !== undefined) {
+        this.unlinkPending(existing);
+      }
+      while (this.pending.size >= this.maxPendingRequests && this.headPending !== null) {
+        this.unlinkPending(this.headPending);
+      }
+
       const toolName = extractToolName(message.method, message.params);
-      this.pending.set(idKey, {
+      const progressTokenKey = extractRequestProgressToken(message.params);
+      const req: PendingRequest = {
+        idKey,
         method: message.method,
         ...(toolName !== undefined ? { toolName } : {}),
         ...(message.params !== undefined ? { params: message.params } : {}),
+        ...(progressTokenKey !== undefined ? { progressTokenKey } : {}),
         startOffsetMs: Math.max(0, this.options.clock.nowMs() - this.startMs),
         notifications: [],
-      });
+        prev: this.tailPending,
+        next: null,
+      };
+      if (this.tailPending !== null) {
+        this.tailPending.next = req;
+      } else {
+        this.headPending = req;
+      }
+      this.tailPending = req;
+      this.pending.set(idKey, req);
+      if (progressTokenKey !== undefined) {
+        this.pendingByProgressToken.set(progressTokenKey, req);
+      }
       return;
     }
 
@@ -94,18 +181,29 @@ export class TapeRecorderSession {
   }
 
   onServerMessage(message: JsonRpcMessage): void {
-    if ('method' in message && !('id' in message)) {
+    // Handle both server notifications AND server-initiated requests (`sampling/createMessage`, `roots/list`)
+    // without allowing a colliding server-request `id` to hijack an in-flight client request.
+    if ('method' in message) {
       const notification: RecordedNotification = {
         method: message.method,
         direction: 'server->client',
         ...(message.params !== undefined ? { params: message.params } : {}),
       };
-      // Attach to the most recent in-flight request if present (streaming progress/log events).
-      const pendingValues = Array.from(this.pending.values());
-      const activeReq = pendingValues[pendingValues.length - 1];
-      if (activeReq !== undefined) {
-        activeReq.notifications.push(notification);
-        return;
+      if (!('id' in message)) {
+        let target: PendingRequest | undefined;
+        if (message.method === 'notifications/progress') {
+          const ptok = extractNotificationProgressToken(message.params);
+          if (ptok !== undefined) {
+            target = this.pendingByProgressToken.get(ptok);
+          }
+        }
+        if (target === undefined && this.tailPending !== null) {
+          target = this.tailPending;
+        }
+        if (target !== undefined) {
+          target.notifications.push(notification);
+          return;
+        }
       }
       this.entries.push({
         kind: 'notification',
@@ -121,7 +219,7 @@ export class TapeRecorderSession {
     const idKey = `${typeof message.id}:${String(message.id)}`;
     const req = this.pending.get(idKey);
     if (req === undefined) return;
-    this.pending.delete(idKey);
+    this.unlinkPending(req);
 
     const endOffsetMs = Math.max(req.startOffsetMs, this.options.clock.nowMs() - this.startMs);
     const seq = this.entries.length;
@@ -139,13 +237,15 @@ export class TapeRecorderSession {
       this.captureMetadata(req.method, response.result);
     }
 
+    // `matchKey` is finalized inside `redactTapeSession()` after redacting `request.params`
+    // so keys never go through redundant JSON parse/re-redaction double-counting.
     this.entries.push({
       kind: 'exchange',
       seq,
       direction: 'client->server',
       method: req.method,
       ...(req.toolName !== undefined ? { toolName: req.toolName } : {}),
-      matchKey: computeMatchKey(req.method, req.params, this.ignoreArgPaths),
+      matchKey: PLACEHOLDER_MATCH_KEY,
       request: req.params !== undefined ? { params: req.params } : {},
       response,
       emittedNotifications: req.notifications,
@@ -159,9 +259,9 @@ export class TapeRecorderSession {
     options?: { readonly zeroTelemetry?: boolean },
   ): McpTapeV1 {
     const capabilitiesSnapshot: CapabilitiesSnapshot = {
-      tools: compareByKey(this.tools, (t) => t.name),
-      resources: compareByKey(this.resources, (r) => r.uri),
-      prompts: compareByKey(this.prompts, (p) => p.name),
+      tools: compareByKey([...this.toolsByName.values()], (t) => t.name),
+      resources: compareByKey([...this.resourcesByUri.values()], (r) => r.uri),
+      prompts: compareByKey([...this.promptsByName.values()], (p) => p.name),
     };
 
     const rawSession: TapeSession = {
@@ -178,7 +278,13 @@ export class TapeRecorderSession {
       entries: this.entries,
     };
 
-    const { session, digest } = redactTapeSession(rawSession, crypto, secretKey, redactionPolicy);
+    const { session, digest } = redactTapeSession(
+      rawSession,
+      crypto,
+      secretKey,
+      redactionPolicy,
+      this.ignoreTrie,
+    );
     const totalDurationMs = options?.zeroTelemetry
       ? 0
       : Math.max(0, this.options.clock.nowMs() - this.startMs);
@@ -195,18 +301,38 @@ export class TapeRecorderSession {
     };
   }
 
+  private unlinkPending(req: PendingRequest): void {
+    this.pending.delete(req.idKey);
+    if (req.progressTokenKey !== undefined) {
+      if (this.pendingByProgressToken.get(req.progressTokenKey) === req) {
+        this.pendingByProgressToken.delete(req.progressTokenKey);
+      }
+    }
+    if (req.prev !== null) req.prev.next = req.next;
+    else this.headPending = req.next;
+    if (req.next !== null) req.next.prev = req.prev;
+    else this.tailPending = req.prev;
+    req.prev = null;
+    req.next = null;
+  }
+
   private captureMetadata(method: string, result: unknown): void {
     if (typeof result !== 'object' || result === null || Array.isArray(result)) return;
     const obj = result as Record<string, unknown>;
 
     if (method === 'initialize') {
-      if (typeof obj['protocolVersion'] === 'string') {
+      if (typeof obj['protocolVersion'] === 'string' && obj['protocolVersion'].length > 0) {
         this.protocolVersion = obj['protocolVersion'];
       }
       const info = obj['serverInfo'];
       if (typeof info === 'object' && info !== null && !Array.isArray(info)) {
         const rec = info as Record<string, unknown>;
-        if (typeof rec['name'] === 'string' && typeof rec['version'] === 'string') {
+        if (
+          typeof rec['name'] === 'string' &&
+          rec['name'].length > 0 &&
+          typeof rec['version'] === 'string' &&
+          rec['version'].length > 0
+        ) {
           this.serverInfo = { name: rec['name'], version: rec['version'] };
         }
       }
@@ -214,15 +340,21 @@ export class TapeRecorderSession {
     }
 
     if (method === 'tools/list' && Array.isArray(obj['tools'])) {
-      this.tools = obj['tools'] as McpToolDefinition[];
+      for (const tool of obj['tools']) {
+        if (isValidToolDef(tool)) this.toolsByName.set(tool.name, tool);
+      }
       return;
     }
     if (method === 'resources/list' && Array.isArray(obj['resources'])) {
-      this.resources = obj['resources'] as McpResourceDefinition[];
+      for (const resource of obj['resources']) {
+        if (isValidResourceDef(resource)) this.resourcesByUri.set(resource.uri, resource);
+      }
       return;
     }
     if (method === 'prompts/list' && Array.isArray(obj['prompts'])) {
-      this.prompts = obj['prompts'] as McpPromptDefinition[];
+      for (const prompt of obj['prompts']) {
+        if (isValidPromptDef(prompt)) this.promptsByName.set(prompt.name, prompt);
+      }
     }
   }
 }

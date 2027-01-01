@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, Sparkles } from 'lucide-react';
+import { Check, Copy, ExternalLink, Sparkles, Upload } from 'lucide-react';
 
 const CLI_CMD = 'npx @ghost-alpha/reelmcp studio --tape session.mcp-tape.json';
 
-export function DemoBanner() {
+interface DemoBannerProps {
+  readonly onLoadTapeFile?: (file: File) => void;
+}
+
+export function DemoBanner({ onLoadTapeFile }: DemoBannerProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(
     () => () => {
@@ -37,10 +42,34 @@ export function DemoBanner() {
         </span>
         <span className="text-zinc-300">
           Runs real <code className="font-mono text-emerald-300">@ghost-alpha/reelmcp-core</code> in
-          your browser · 0 backend required
+          your browser · Drop any <code className="font-mono text-emerald-300">.mcp-tape.json</code>{' '}
+          locally
         </span>
       </div>
       <div className="flex items-center gap-2">
+        {onLoadTapeFile !== undefined && (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file !== undefined) onLoadTapeFile(file);
+                e.currentTarget.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-zinc-900 px-2 py-1 text-[10px] font-medium text-emerald-200 hover:bg-zinc-800"
+            >
+              <Upload className="size-3" />
+              Open Tape
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => void handleCopy()}

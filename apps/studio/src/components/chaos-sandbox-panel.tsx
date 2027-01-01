@@ -1,81 +1,91 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Play, Zap } from 'lucide-react';
 import type { ChaosConfig } from '@ghost-alpha/reelmcp-contracts';
 import type { ChaosSimulationResponse } from '@/lib/demo-engine';
 
 interface ChaosSandboxPanelProps {
+  readonly toolNames: readonly string[];
   readonly onSimulate: (config: ChaosConfig) => Promise<ChaosSimulationResponse>;
 }
 
-const PRESETS: readonly {
+interface ChaosPreset {
   readonly id: string;
   readonly label: string;
   readonly build: (seed: string) => ChaosConfig;
-}[] = [
-  {
-    id: 'retry-429',
-    label: '429 Retry-After on call #0',
-    build: (seed) => ({
-      seed,
-      rules: [
-        {
-          id: 'rate-limit-first',
-          method: 'tools/call',
-          toolPattern: 'billing_create_*',
-          callIndices: [0],
-          fault: { kind: 'http_status', status: 429, retryAfterSec: 2 },
-        },
-      ],
-    }),
-  },
-  {
-    id: 'latency-50',
-    label: '50% Latency Spike (120–450 ms)',
-    build: (seed) => ({
-      seed,
-      rules: [
-        {
-          id: 'random-latency',
-          method: 'tools/call',
-          probability: 0.5,
-          fault: { kind: 'latency_spike', minMs: 120, maxMs: 450 },
-        },
-      ],
-    }),
-  },
-  {
-    id: 'stream-trunc',
-    label: 'SSE Stream Truncate + Tool Error',
-    build: (seed) => ({
-      seed,
-      rules: [
-        {
-          id: 'trunc-lookup',
-          method: 'tools/call',
-          toolPattern: 'billing_lookup_*',
-          callIndices: [0],
-          fault: { kind: 'stream_truncate', emitCount: 1 },
-        },
-        {
-          id: 'tool-fail',
-          method: 'tools/call',
-          toolPattern: 'billing_refund_*',
-          callIndices: [0],
-          fault: { kind: 'tool_error', message: 'Upstream ledger unavailable' },
-        },
-      ],
-    }),
-  },
-];
+}
 
-export function ChaosSandboxPanel({ onSimulate }: ChaosSandboxPanelProps) {
+function buildPresets(toolNames: readonly string[]): readonly ChaosPreset[] {
+  const firstTool = toolNames[0] ?? '*';
+  const secondTool = toolNames[1] ?? firstTool;
+  const thirdTool = toolNames[2] ?? firstTool;
+
+  return [
+    {
+      id: 'retry-429',
+      label: `429 Retry-After on ${firstTool} (#0)`,
+      build: (seed) => ({
+        seed,
+        rules: [
+          {
+            id: 'rate-limit-first',
+            method: 'tools/call',
+            toolPattern: firstTool,
+            callIndices: [0],
+            fault: { kind: 'http_status', status: 429, retryAfterSec: 2 },
+          },
+        ],
+      }),
+    },
+    {
+      id: 'latency-50',
+      label: '50% Latency Spike (120–450 ms)',
+      build: (seed) => ({
+        seed,
+        rules: [
+          {
+            id: 'random-latency',
+            method: 'tools/call',
+            probability: 0.5,
+            fault: { kind: 'latency_spike', minMs: 120, maxMs: 450 },
+          },
+        ],
+      }),
+    },
+    {
+      id: 'stream-trunc',
+      label: `SSE Stream Truncate (${secondTool}) + Tool Error (${thirdTool})`,
+      build: (seed) => ({
+        seed,
+        rules: [
+          {
+            id: 'trunc-stream',
+            method: 'tools/call',
+            toolPattern: secondTool,
+            callIndices: [0],
+            fault: { kind: 'stream_truncate', emitCount: 1 },
+          },
+          {
+            id: 'tool-fail',
+            method: 'tools/call',
+            toolPattern: thirdTool,
+            callIndices: [0],
+            fault: { kind: 'tool_error', message: 'Upstream dependency unavailable' },
+          },
+        ],
+      }),
+    },
+  ];
+}
+
+export function ChaosSandboxPanel({ toolNames, onSimulate }: ChaosSandboxPanelProps) {
+  const presets = useMemo(() => buildPresets(toolNames), [toolNames]);
   const [seed, setSeed] = useState('42');
   const [presetId, setPresetId] = useState('retry-429');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ChaosSimulationResponse | null>(null);
 
   const handleRun = async (): Promise<void> => {
-    const preset = PRESETS.find((p) => p.id === presetId) ?? PRESETS[0];
+    const preset = presets.find((p) => p.id === presetId) ?? presets[0];
     if (preset === undefined) return;
     setRunning(true);
     try {
@@ -111,7 +121,7 @@ export function ChaosSandboxPanel({ onSimulate }: ChaosSandboxPanelProps) {
               onChange={(e) => setPresetId(e.target.value)}
               className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
             >
-              {PRESETS.map((p) => (
+              {presets.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.label}
                 </option>

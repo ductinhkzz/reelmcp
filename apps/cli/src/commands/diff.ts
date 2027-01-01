@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { diffTapes, formatDiffMarkdown } from '@ghost-alpha/reelmcp-core';
+import { diffTapes, formatDiffMarkdown, type DiffOptions } from '@ghost-alpha/reelmcp-core';
 import { AtomicTapeStore } from '@ghost-alpha/reelmcp-transports';
 import type { IoStreams } from '../io.js';
 
@@ -16,6 +16,8 @@ export async function runDiffCommand(
       candidate: { type: 'string' },
       format: { type: 'string', default: 'text' },
       'no-fail-on-breaking': { type: 'boolean', default: false },
+      'max-token-delta': { type: 'string' },
+      'strict-descriptions': { type: 'boolean', default: false },
     },
   });
 
@@ -37,21 +39,42 @@ export async function runDiffCommand(
     return 1;
   }
 
+  let maxTokenDelta: number | undefined;
+  if (parsed.values['max-token-delta'] !== undefined) {
+    maxTokenDelta = Number(parsed.values['max-token-delta']);
+    if (!Number.isInteger(maxTokenDelta) || maxTokenDelta < 0) {
+      io.stderr.write(
+        `Invalid --max-token-delta value: ${String(parsed.values['max-token-delta'])}\n`,
+      );
+      return 1;
+    }
+  }
+
+  const diffOptions: DiffOptions = {
+    ...(maxTokenDelta !== undefined ? { maxTokenDelta } : {}),
+    ...(parsed.values['strict-descriptions'] === true ? { strictDescriptions: true } : {}),
+  };
+
   const store = new AtomicTapeStore();
   const [baseTape, candidateTape] = await Promise.all([
     store.readTape(basePath, signal),
     store.readTape(candidatePath, signal),
   ]);
 
-  const report = diffTapes(baseTape, candidateTape);
+  const report = diffTapes(baseTape, candidateTape, diffOptions);
 
   if (format === 'json') {
     io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else if (format === 'markdown') {
     io.stdout.write(formatDiffMarkdown(report));
   } else {
+    const budget = report.tokenBudget;
+    const tokenSuffix =
+      budget !== undefined
+        ? ` | tokens: ${budget.baseTokens} → ${budget.candidateTokens} (${budget.deltaTokens >= 0 ? `+${budget.deltaTokens}` : String(budget.deltaTokens)})`
+        : '';
     io.stdout.write(
-      `${report.hasBreaking ? 'BREAKING' : 'PASS'}: ${report.breakingCount} breaking, ${report.nonBreakingCount} non-breaking, ${report.infoCount} info\n`,
+      `${report.hasBreaking ? 'BREAKING' : 'PASS'}: ${report.breakingCount} breaking, ${report.nonBreakingCount} non-breaking, ${report.infoCount} info${tokenSuffix}\n`,
     );
     for (const ch of report.changes) {
       io.stdout.write(

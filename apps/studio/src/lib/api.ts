@@ -54,6 +54,14 @@ export async function verifyCanaries(canaries: readonly string[]): Promise<Verif
   return (await res.json()) as VerifyReport;
 }
 
+export async function loadCustomTapeText(rawText: string): Promise<StudioSessionPayload> {
+  if (!IS_DEMO_MODE) {
+    throw new Error('Custom tape drag-and-drop is available in standalone Demo mode');
+  }
+  const { demoLoadCustomTapeFromText } = await import('./demo-engine');
+  return demoLoadCustomTapeFromText(rawText);
+}
+
 export async function simulateChaos(config: ChaosConfig): Promise<ChaosSimulationResponse> {
   if (IS_DEMO_MODE) {
     const { demoSimulateChaos } = await import('./demo-engine');

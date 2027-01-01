@@ -31,7 +31,7 @@ export interface VerifyFinding {
   readonly kind: 'digest_mismatch' | 'residual_secret' | 'canary_leak';
   readonly path: string;
   readonly category?: RedactionCategory;
-  readonly encoding?: 'raw' | 'url' | 'base64';
+  readonly encoding?: 'raw' | 'url' | 'base64' | 'base64url';
   readonly message: string;
 }
 

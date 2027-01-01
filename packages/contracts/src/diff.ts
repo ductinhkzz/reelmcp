@@ -1,6 +1,6 @@
 export type DiffSeverity = 'breaking' | 'non-breaking' | 'info';
 
-type DiffSurface = 'tool' | 'resource' | 'prompt';
+type DiffSurface = 'tool' | 'resource' | 'prompt' | 'capabilities';
 
 export interface SchemaDiffChange {
   readonly severity: DiffSeverity;
@@ -13,10 +13,19 @@ export interface SchemaDiffChange {
   readonly after?: unknown;
 }
 
+export interface TokenBudgetSummary {
+  readonly baseTokens: number;
+  readonly candidateTokens: number;
+  readonly deltaTokens: number;
+  readonly maxDeltaTokens?: number;
+  readonly exceeded: boolean;
+}
+
 export interface SchemaDiffReport {
   readonly hasBreaking: boolean;
   readonly breakingCount: number;
   readonly nonBreakingCount: number;
   readonly infoCount: number;
   readonly changes: readonly SchemaDiffChange[];
+  readonly tokenBudget?: TokenBudgetSummary;
 }

@@ -6,40 +6,74 @@ import type {
   Sha256Hex,
   TapeSession,
 } from '@ghost-alpha/reelmcp-contracts';
-import { canonicalJson, computeTapeDigest } from './canonical.js';
+import {
+  canonicalJson,
+  computeMatchKey,
+  computeTapeDigest,
+  type CompiledIgnoreTrie,
+} from './canonical.js';
 import type { CryptoPrfPort } from './ports.js';
 
 const UTF8_ENCODER = new TextEncoder();
 const REDACTION_DOMAIN = 'reelmcp:redact:v1:';
 const SYNTHETIC_JWT_HEADER = 'eyJ0eXAiOiJSRURBQ1RFRCJ9';
-const SYNTHETIC_MARKERS = [
-  'redacted_',
-  'redacted.',
-  '.invalid',
-  `${SYNTHETIC_JWT_HEADER}.`,
-  'akiaredacted',
+const MAX_REPLACEMENT_LENGTH = 64;
+
+const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0'),
+);
+
+const ENTROPY_HISTOGRAM = new Uint16Array(128);
+
+// Exact anchored full-token patterns matching ONLY genuine outputs of formatReplacement().
+const PLACEHOLDER_PATTERNS: readonly RegExp[] = [
+  /^redacted_[0-9a-fX]{8,}$/i,
+  /^redacted\.[0-9a-fX]{8,}@example\.invalid$/i,
+  /^AKIAREDACTED[0-9A-FX]{8}$/,
+  /^-----BEGIN PRIVATE KEY-----\nredacted_[0-9a-fX]{8,}\n-----END PRIVATE KEY-----$/,
+  /^eyJ0eXAiOiJSRURBQ1RFRCJ9\.eyJzdWIiOiI[0-9a-fX]{8,}In0\.[0-9a-fX]{8,}$/,
+  /^(?:postgresql|postgres|mysql2|mysql|mongodb\+srv|mongodb|rediss|redis|amqps|amqp):\/\/redacted:redacted_[0-9a-fX]{8,}@redacted\.invalid\/db$/i,
+  /^(?:Bearer|Basic) redacted_[0-9a-fX]{8,}$/i,
 ];
 
-const DEFAULT_SENSITIVE_KEYS: ReadonlySet<string> = new Set([
+const DEFAULT_SENSITIVE_KEYS_RAW = [
   'authorization',
-  'x-api-key',
-  'api_key',
+  'xapikey',
   'apikey',
   'cookie',
-  'set-cookie',
+  'setcookie',
   'password',
   'passwd',
+  'pwd',
+  'pin',
+  'passcode',
+  'otp',
+  'cvv',
+  'ssn',
   'secret',
+  'clientsecret',
   'token',
-  'access_token',
-  'refresh_token',
-  'id_token',
-  'private_key',
-  'client_secret',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'privatekey',
+  'credential',
+  'credentials',
+  'bearer',
+  'session',
+  'sessionid',
+  'jwt',
   'dsn',
-  'connection_string',
-  'database_url',
-]);
+  'auth',
+  'connectionstring',
+  'databaseurl',
+];
+
+const DEFAULT_SENSITIVE_KEYS_NORMALIZED: ReadonlySet<string> = new Set(DEFAULT_SENSITIVE_KEYS_RAW);
+
+// Combined fast-reject pre-filter avoiding 7 sequential regex passes on normal strings.
+const FAST_SECRET_PREFILTER =
+  /PRIVATE KEY|:\/\/|eyJ|(?:Bearer|Basic)\s|AKIA|ASIA|sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AIza|@/i;
 
 // Non-backtracking linear patterns ordered from most specific to most general.
 interface SecretPatternRule {
@@ -51,12 +85,12 @@ const SECRET_PATTERNS: readonly SecretPatternRule[] = [
   {
     category: 'private_key',
     regex:
-      /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----/g,
+      /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----/g,
   },
   {
     category: 'db_url',
     regex:
-      /\b(?:postgresql|postgres|mysql2|mysql|mongodb\+srv|mongodb|rediss|redis|amqps|amqp):\/\/[^\s"'<>]+@[^\s"'<>]+/gi,
+      /\b(?:postgresql|postgres|mysql2|mysql|mongodb\+srv|mongodb|rediss|redis|amqps|amqp):\/\/[^:\s"'<>/@]+(?::[^:\s"'<>/@]+)?@[^\s"'<>]+/gi,
   },
   {
     category: 'jwt',
@@ -64,11 +98,11 @@ const SECRET_PATTERNS: readonly SecretPatternRule[] = [
   },
   {
     category: 'bearer',
-    regex: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{8,}=*/g,
+    regex: /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
   },
   {
     category: 'aws_key',
-    regex: /\bAKIA[0-9A-Z]{16}\b/g,
+    regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   },
   {
     category: 'api_key',
@@ -82,10 +116,8 @@ const SECRET_PATTERNS: readonly SecretPatternRule[] = [
 ];
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEX_TOKEN_PATTERN = /^[0-9a-f]{32,256}$/i;
-const BASE64_LIKE_PATTERN = /^[A-Za-z0-9+/_-]{24,256}={0,2}$/;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/;
-const CANDIDATE_TOKEN_PATTERN = /[A-Za-z0-9+/_=-]{24,256}/g;
+const CANDIDATE_TOKEN_PATTERN = /[A-Za-z0-9+/_=-]{24,}/g;
 
 export interface ResidualSecretHit {
   readonly path: string;
@@ -104,63 +136,105 @@ interface RedactorContext {
 }
 
 function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  let out = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    out += HEX_TABLE[bytes[i] ?? 0] ?? '00';
+  }
+  return out;
 }
 
-function isSyntheticMarker(text: string): boolean {
-  const lower = text.toLowerCase();
-  return SYNTHETIC_MARKERS.some((marker) => lower.includes(marker.toLowerCase()));
+/**
+ * Returns `true` ONLY when the entire string matches an authentic redactor placeholder output.
+ * Strict anchoring prevents attackers from smuggling live secrets by embedding substrings like `redacted_`.
+ */
+export function isRedactedPlaceholder(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 12) return false;
+  for (let i = 0; i < PLACEHOLDER_PATTERNS.length; i++) {
+    const pat = PLACEHOLDER_PATTERNS[i];
+    if (pat !== undefined && pat.test(trimmed)) return true;
+  }
+  return false;
 }
 
 function normalizeKey(key: string): string {
-  return key.trim().toLowerCase().replaceAll('-', '_');
+  return key.trim().toLowerCase().replace(/[-_]/g, '');
 }
 
 function buildSensitiveKeySet(extra?: readonly string[]): ReadonlySet<string> {
-  const merged = new Set<string>();
-  for (const key of DEFAULT_SENSITIVE_KEYS) {
+  if (extra === undefined || extra.length === 0) return DEFAULT_SENSITIVE_KEYS_NORMALIZED;
+  const merged = new Set<string>(DEFAULT_SENSITIVE_KEYS_NORMALIZED);
+  for (const key of extra) {
     merged.add(normalizeKey(key));
-  }
-  if (extra !== undefined) {
-    for (const key of extra) {
-      merged.add(normalizeKey(key));
-    }
   }
   return merged;
 }
 
-function shannonEntropy(token: string): number {
-  if (token.length === 0) return 0;
-  const freq = new Map<string, number>();
-  for (let i = 0; i < token.length; i++) {
-    const ch = token[i];
-    if (ch === undefined) continue;
-    freq.set(ch, (freq.get(ch) ?? 0) + 1);
-  }
-  let entropy = 0;
-  for (const count of freq.values()) {
-    const p = count / token.length;
-    entropy -= p * Math.log2(p);
-  }
-  return entropy;
+function defineOwnDataProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 function isHighEntropySecret(token: string): boolean {
-  if (token.length < 24 || token.length > 256) return false;
-  if (isSyntheticMarker(token)) return false;
+  const len = token.length;
+  if (len < 24) return false;
+  if (isRedactedPlaceholder(token)) return false;
   if (UUID_PATTERN.test(token) || ISO_DATE_PATTERN.test(token)) return false;
   if (token.startsWith('data:image/')) return false;
-  // Require character-class diversity for non-hex tokens to avoid English prose/paths.
-  if (HEX_TOKEN_PATTERN.test(token)) {
-    return token.length >= 32 && shannonEntropy(token) >= 3.5;
+
+  ENTROPY_HISTOGRAM.fill(0);
+  let allHex = true;
+  let allBase64 = true;
+  let hasLower = false;
+  let hasUpper = false;
+  let hasDigit = false;
+  let overflowAscii = false;
+
+  for (let i = 0; i < len; i++) {
+    const code = token.charCodeAt(i);
+    if (code >= 128) {
+      overflowAscii = true;
+      break;
+    }
+    ENTROPY_HISTOGRAM[code] = (ENTROPY_HISTOGRAM[code] ?? 0) + 1;
+
+    const isDigit = code >= 48 && code <= 57;
+    const isUpper = code >= 65 && code <= 90;
+    const isLower = code >= 97 && code <= 122;
+    const isHexChar = isDigit || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+    const isB64Extra = code === 43 || code === 47 || code === 95 || code === 45 || code === 61;
+
+    if (!isHexChar) allHex = false;
+    if (!isDigit && !isUpper && !isLower && !isB64Extra) allBase64 = false;
+    if (isLower) hasLower = true;
+    else if (isUpper) hasUpper = true;
+    else if (isDigit) hasDigit = true;
   }
-  if (!BASE64_LIKE_PATTERN.test(token)) return false;
-  const hasLower = /[a-z]/.test(token);
-  const hasUpper = /[A-Z]/.test(token);
-  const hasDigit = /\d/.test(token);
+
+  if (overflowAscii) return false;
+
+  const computeEntropy = (): number => {
+    let entropy = 0;
+    for (let i = 0; i < 128; i++) {
+      const count = ENTROPY_HISTOGRAM[i] ?? 0;
+      if (count === 0) continue;
+      const p = count / len;
+      entropy -= p * Math.log2(p);
+    }
+    return entropy;
+  };
+
+  if (allHex) {
+    return len >= 32 && computeEntropy() >= 3.5;
+  }
+  if (!allBase64) return false;
   const classCount = Number(hasLower) + Number(hasUpper) + Number(hasDigit);
   if (classCount < 3) return false;
-  return shannonEntropy(token) >= 4.5;
+  return computeEntropy() >= 4.5;
 }
 
 function recordRedaction(ctx: RedactorContext, category: RedactionCategory): void {
@@ -180,9 +254,9 @@ function deriveTokenHex(
   return bytesToHex(ctx.crypto.hmacSha256(ctx.secretKey, message));
 }
 
-function padOrSliceToken(prefix: string, hex: string, targetLength: number): string {
+function capPlaceholderToken(prefix: string, hex: string, rawLength: number): string {
+  const targetLength = Math.min(Math.max(12, rawLength), MAX_REPLACEMENT_LENGTH);
   const base = `${prefix}${hex}`;
-  if (targetLength <= prefix.length) return prefix.slice(0, Math.max(1, targetLength));
   if (targetLength <= base.length) return base.slice(0, targetLength);
   let out = base;
   while (out.length < targetLength) {
@@ -215,48 +289,117 @@ function formatReplacement(
     case 'private_key':
       return `-----BEGIN PRIVATE KEY-----\nredacted_${hex.slice(0, 16)}\n-----END PRIVATE KEY-----`;
     case 'aws_key':
-      // Keep exact 20-char [A-Z0-9] AWS key shape with an unambiguous synthetic marker.
       return `AKIAREDACTED${hex.slice(0, 8).toUpperCase()}`;
     case 'api_key':
     case 'high_entropy':
     case 'sensitive_key':
       if (ctx.mode === 'static-mask') {
-        return padOrSliceToken('redacted_', 'X'.repeat(32), Math.max(12, rawSecret.length));
+        return capPlaceholderToken('redacted_', 'X'.repeat(32), rawSecret.length);
       }
-      return padOrSliceToken('redacted_', hex, Math.max(12, rawSecret.length));
+      return capPlaceholderToken('redacted_', hex, rawSecret.length);
   }
 }
 
 function redactNumericSecret(ctx: RedactorContext, value: number): number {
+  if (value === 0 && ctx.mode === 'static-mask') return 0;
   const raw = String(value);
   const digits = raw.replaceAll('-', '').replaceAll('.', '').length;
+  const len = Math.max(1, Math.min(digits, 12));
+  if (ctx.mode === 'static-mask') {
+    const masked = Number('9'.repeat(len));
+    return value < 0 ? -masked : masked;
+  }
   const hex = deriveTokenHex(ctx, 'sensitive_key', raw);
   const seed = Number.parseInt(hex.slice(0, 8), 16);
-  const len = Math.max(1, Math.min(digits, 12));
   const min = len === 1 ? 1 : 10 ** (len - 1);
   const max = 10 ** len - 1;
-  return min + (seed % (max - min + 1));
+  let candidate = min + (seed % (max - min + 1));
+  if (candidate === value) {
+    candidate = candidate < max ? candidate + 1 : min;
+  }
+  return candidate;
+}
+
+function matchesSingleFullPattern(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || !FAST_SECRET_PREFILTER.test(trimmed)) return false;
+  for (const rule of SECRET_PATTERNS) {
+    rule.regex.lastIndex = 0;
+    const match = rule.regex.exec(trimmed);
+    rule.regex.lastIndex = 0;
+    if (match !== null && match.index === 0 && match[0].length === trimmed.length) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const EMAIL_SKIP_DB_URL_PLACEHOLDER =
+  /(?:postgresql|postgres|mysql2|mysql|mongodb\+srv|mongodb|rediss|redis|amqps|amqp):\/\/redacted:redacted_[0-9a-fX]{8,}@redacted\.invalid\/db/gi;
+
+function isCoveredBySpans(
+  start: number,
+  end: number,
+  spans: readonly (readonly [number, number])[],
+): boolean {
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i];
+    if (span !== undefined && start >= span[0] && end <= span[1]) return true;
+  }
+  return false;
+}
+
+function collectDbPlaceholderSpans(text: string): readonly (readonly [number, number])[] {
+  if (!text.includes('://redacted:redacted_')) return [];
+  const spans: [number, number][] = [];
+  EMAIL_SKIP_DB_URL_PLACEHOLDER.lastIndex = 0;
+  let m = EMAIL_SKIP_DB_URL_PLACEHOLDER.exec(text);
+  while (m !== null) {
+    spans.push([m.index, m.index + m[0].length]);
+    m = EMAIL_SKIP_DB_URL_PLACEHOLDER.exec(text);
+  }
+  EMAIL_SKIP_DB_URL_PLACEHOLDER.lastIndex = 0;
+  return spans;
 }
 
 function redactStringPatterns(ctx: RedactorContext, input: string): string {
+  if (input.length < 6) return input;
   let result = input;
-  for (const rule of SECRET_PATTERNS) {
-    result = result.replace(rule.regex, (match) => {
-      if (isSyntheticMarker(match)) return match;
-      recordRedaction(ctx, rule.category);
-      return formatReplacement(ctx, rule.category, match);
-    });
+  const restored: string[] = [];
+  const stash = (replacement: string): string => {
+    const id = restored.length;
+    restored.push(replacement);
+    return `\uE000REELMCP_R_${id}\uE001`;
+  };
+
+  if (FAST_SECRET_PREFILTER.test(result)) {
+    for (const rule of SECRET_PATTERNS) {
+      rule.regex.lastIndex = 0;
+      result = result.replace(rule.regex, (match) => {
+        if (isRedactedPlaceholder(match)) return stash(match);
+        recordRedaction(ctx, rule.category);
+        return stash(formatReplacement(ctx, rule.category, match));
+      });
+      rule.regex.lastIndex = 0;
+    }
   }
 
   if (ctx.entropyScan && result.length >= 24) {
+    CANDIDATE_TOKEN_PATTERN.lastIndex = 0;
     result = result.replace(CANDIDATE_TOKEN_PATTERN, (match) => {
+      if (isRedactedPlaceholder(match)) return match;
       if (!isHighEntropySecret(match)) return match;
       recordRedaction(ctx, 'high_entropy');
-      return formatReplacement(ctx, 'high_entropy', match);
+      return stash(formatReplacement(ctx, 'high_entropy', match));
     });
+    CANDIDATE_TOKEN_PATTERN.lastIndex = 0;
   }
 
-  return result;
+  if (restored.length === 0) return result;
+  return result.replace(/\uE000REELMCP_R_(\d+)\uE001/g, (_full, idxText: string) => {
+    const idx = Number(idxText);
+    return restored[idx] ?? '';
+  });
 }
 
 function tryParseNestedJson(text: string): unknown {
@@ -274,60 +417,245 @@ function tryParseNestedJson(text: string): unknown {
   }
 }
 
-function redactNode(ctx: RedactorContext, value: unknown, sensitiveKeyActive: boolean): unknown {
-  if (value === null || value === undefined) return value;
+interface RedactFrame {
+  readonly node: unknown[] | Record<string, unknown>;
+  readonly keys: readonly string[] | null;
+  readonly sensitiveKeyActive: boolean;
+  index: number;
+  changed: boolean;
+  copy: unknown[] | Record<string, unknown> | null;
+  pendingOutKey: string | number | null;
+  pendingOrigVal: unknown;
+  pendingNestedString: boolean;
+}
 
-  if (typeof value === 'boolean') {
-    return value;
+function redactScalar(
+  ctx: RedactorContext,
+  value: unknown,
+  sensitiveKeyActive: boolean,
+): { readonly value: unknown; readonly nested?: unknown } {
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return { value };
   }
-
   if (typeof value === 'number') {
     if (sensitiveKeyActive) {
       recordRedaction(ctx, 'sensitive_key');
-      return redactNumericSecret(ctx, value);
+      return { value: redactNumericSecret(ctx, value) };
     }
-    return value;
+    return { value };
   }
-
   if (typeof value === 'string') {
     if (sensitiveKeyActive) {
-      if (value.length === 0 || isSyntheticMarker(value)) return value;
-      // Preserve embedded format for DB URLs, JWTs, Bearer headers, emails under sensitive keys.
-      for (const rule of SECRET_PATTERNS) {
-        rule.regex.lastIndex = 0;
-        if (rule.regex.test(value)) {
-          rule.regex.lastIndex = 0;
-          return redactStringPatterns(ctx, value);
-        }
-        rule.regex.lastIndex = 0;
+      if (value.length === 0 || isRedactedPlaceholder(value)) return { value };
+      if (matchesSingleFullPattern(value)) {
+        return { value: redactStringPatterns(ctx, value) };
       }
       recordRedaction(ctx, 'sensitive_key');
-      return formatReplacement(ctx, 'sensitive_key', value);
+      return { value: formatReplacement(ctx, 'sensitive_key', value) };
     }
-
     const nested = tryParseNestedJson(value);
-    if (nested !== undefined) {
-      const redactedNested = redactNode(ctx, nested, false);
-      return canonicalJson(redactedNested);
+    if (nested !== undefined && typeof nested === 'object' && nested !== null) {
+      return { value, nested };
     }
-    return redactStringPatterns(ctx, value);
+    return { value: redactStringPatterns(ctx, value) };
+  }
+  return { value };
+}
+
+function redactObjectKey(ctx: RedactorContext, key: string): string {
+  if (key.length < 6) return key;
+  return redactStringPatterns(ctx, key);
+}
+
+/**
+ * Iterative copy-on-write redactor supporting object keys, nested sensitive objects/arrays,
+ * embedded JSON strings, and deep nesting without call-stack overflow or `__proto__` mutation.
+ */
+function redactNodeIterative(
+  ctx: RedactorContext,
+  root: unknown,
+  initialSensitive: boolean,
+): unknown {
+  if (typeof root !== 'object' || root === null) {
+    const scalar = redactScalar(ctx, root, initialSensitive);
+    if (scalar.nested === undefined) return scalar.value;
+    return canonicalJson(redactNodeIterative(ctx, scalar.nested, initialSensitive));
   }
 
-  if (Array.isArray(value)) {
-    return value.map((item) => redactNode(ctx, item, sensitiveKeyActive));
-  }
+  const rootArr = Array.isArray(root);
+  const stack: RedactFrame[] = [
+    {
+      node: root as unknown[] | Record<string, unknown>,
+      keys: rootArr ? null : Object.keys(root),
+      sensitiveKeyActive: initialSensitive,
+      index: 0,
+      changed: false,
+      copy: null,
+      pendingOutKey: null,
+      pendingOrigVal: undefined,
+      pendingNestedString: false,
+    },
+  ];
+  let lastResult: unknown = root;
 
-  if (typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(record)) {
-      const isKeySensitive = ctx.sensitiveKeys.has(normalizeKey(key));
-      out[key] = redactNode(ctx, record[key], isKeySensitive);
+  const ensureCopy = (frame: RedactFrame, stopIdx: number): void => {
+    if (frame.changed) return;
+    frame.changed = true;
+    if (Array.isArray(frame.node)) {
+      frame.copy = frame.node.slice(0, stopIdx);
+      return;
     }
-    return out;
+    const clone: Record<string, unknown> = {};
+    const allKeys = frame.keys ?? [];
+    for (let k = 0; k < stopIdx; k++) {
+      const prevKey = allKeys[k];
+      if (prevKey !== undefined) {
+        defineOwnDataProperty(clone, prevKey, frame.node[prevKey]);
+      }
+    }
+    frame.copy = clone;
+  };
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame === undefined) break;
+
+    if (frame.pendingOutKey !== null) {
+      const outKey = frame.pendingOutKey;
+      const origVal = frame.pendingOrigVal;
+      const resolved = frame.pendingNestedString ? canonicalJson(lastResult) : lastResult;
+      frame.pendingOutKey = null;
+      frame.pendingOrigVal = undefined;
+      frame.pendingNestedString = false;
+
+      if (!Object.is(resolved, origVal)) {
+        ensureCopy(frame, frame.index - 1);
+      }
+      if (frame.changed && frame.copy !== null) {
+        if (Array.isArray(frame.copy)) {
+          frame.copy.push(resolved);
+        } else {
+          defineOwnDataProperty(frame.copy, outKey as string, resolved);
+        }
+      }
+    }
+
+    if (Array.isArray(frame.node)) {
+      if (frame.index >= frame.node.length) {
+        lastResult = frame.changed && frame.copy !== null ? frame.copy : frame.node;
+        stack.pop();
+        continue;
+      }
+      const idx = frame.index;
+      const item = frame.node[idx];
+      frame.index += 1;
+
+      if (typeof item === 'object' && item !== null) {
+        frame.pendingOutKey = idx;
+        frame.pendingOrigVal = item;
+        stack.push({
+          node: item as unknown[] | Record<string, unknown>,
+          keys: Array.isArray(item) ? null : Object.keys(item),
+          sensitiveKeyActive: frame.sensitiveKeyActive,
+          index: 0,
+          changed: false,
+          copy: null,
+          pendingOutKey: null,
+          pendingOrigVal: undefined,
+          pendingNestedString: false,
+        });
+        continue;
+      }
+
+      const scalar = redactScalar(ctx, item, frame.sensitiveKeyActive);
+      if (scalar.nested !== undefined) {
+        frame.pendingOutKey = idx;
+        frame.pendingOrigVal = item;
+        frame.pendingNestedString = true;
+        stack.push({
+          node: scalar.nested as unknown[] | Record<string, unknown>,
+          keys: Array.isArray(scalar.nested)
+            ? null
+            : Object.keys(scalar.nested as Record<string, unknown>),
+          sensitiveKeyActive: frame.sensitiveKeyActive,
+          index: 0,
+          changed: false,
+          copy: null,
+          pendingOutKey: null,
+          pendingOrigVal: undefined,
+          pendingNestedString: false,
+        });
+        continue;
+      }
+      if (!Object.is(scalar.value, item)) ensureCopy(frame, idx);
+      if (frame.changed && Array.isArray(frame.copy)) frame.copy.push(scalar.value);
+      continue;
+    }
+
+    const keys = frame.keys ?? [];
+    if (frame.index >= keys.length) {
+      lastResult = frame.changed && frame.copy !== null ? frame.copy : frame.node;
+      stack.pop();
+      continue;
+    }
+
+    const rawKey = keys[frame.index];
+    const currentIdx = frame.index;
+    frame.index += 1;
+    if (rawKey === undefined) continue;
+
+    const redactedKey = redactObjectKey(ctx, rawKey);
+    if (redactedKey !== rawKey) {
+      ensureCopy(frame, currentIdx);
+    }
+
+    const val = frame.node[rawKey];
+    const childSensitive = frame.sensitiveKeyActive || ctx.sensitiveKeys.has(normalizeKey(rawKey));
+
+    if (typeof val === 'object' && val !== null) {
+      frame.pendingOutKey = redactedKey;
+      frame.pendingOrigVal = val;
+      stack.push({
+        node: val as unknown[] | Record<string, unknown>,
+        keys: Array.isArray(val) ? null : Object.keys(val),
+        sensitiveKeyActive: childSensitive,
+        index: 0,
+        changed: false,
+        copy: null,
+        pendingOutKey: null,
+        pendingOrigVal: undefined,
+        pendingNestedString: false,
+      });
+      continue;
+    }
+
+    const scalar = redactScalar(ctx, val, childSensitive);
+    if (scalar.nested !== undefined) {
+      frame.pendingOutKey = redactedKey;
+      frame.pendingOrigVal = val;
+      frame.pendingNestedString = true;
+      stack.push({
+        node: scalar.nested as unknown[] | Record<string, unknown>,
+        keys: Array.isArray(scalar.nested)
+          ? null
+          : Object.keys(scalar.nested as Record<string, unknown>),
+        sensitiveKeyActive: childSensitive,
+        index: 0,
+        changed: false,
+        copy: null,
+        pendingOutKey: null,
+        pendingOrigVal: undefined,
+        pendingNestedString: false,
+      });
+      continue;
+    }
+    if (!Object.is(scalar.value, val)) ensureCopy(frame, currentIdx);
+    if (frame.changed && frame.copy !== null && !Array.isArray(frame.copy)) {
+      defineOwnDataProperty(frame.copy, redactedKey, scalar.value);
+    }
   }
 
-  return value;
+  return lastResult;
 }
 
 export function redactValue<T>(
@@ -353,7 +681,7 @@ export function redactValue<T>(
     redactedCount: 0,
   };
 
-  const redacted = redactNode(ctx, value, false) as T;
+  const redacted = redactNodeIterative(ctx, value, false) as T;
   const keyFingerprint =
     policy.keyLabel !== undefined && policy.keyLabel.length > 0
       ? crypto.sha256Hex(UTF8_ENCODER.encode(policy.keyLabel)).slice(0, 12)
@@ -379,6 +707,7 @@ export function redactTapeSession(
   crypto: CryptoPrfPort,
   secretKey: Uint8Array,
   policy: RedactionPolicy = {},
+  ignoreArgPaths: readonly string[] | CompiledIgnoreTrie = [],
 ): {
   readonly session: TapeSession;
   readonly digest: Sha256Hex;
@@ -387,80 +716,135 @@ export function redactTapeSession(
   const mode = policy.mode ?? 'hmac-sha256';
   const enabled = policy.enabled !== false;
 
-  const { value: redactedEntries, summary } = redactValue(
-    session.entries,
+  const ctx: RedactorContext = {
     crypto,
     secretKey,
-    policy,
-  );
-  const { value: redactedCapabilities, summary: capSummary } = redactValue(
-    session.capabilitiesSnapshot,
-    crypto,
-    secretKey,
-    policy,
-  );
+    mode,
+    sensitiveKeys: buildSensitiveKeySet(policy.sensitiveKeys),
+    entropyScan: policy.entropyScan ?? true,
+    categoryCounts: {},
+    redactedCount: 0,
+  };
 
-  const mergedCounts: Partial<Record<RedactionCategory, number>> = { ...summary.categoryCounts };
-  for (const key of Object.keys(capSummary.categoryCounts) as RedactionCategory[]) {
-    mergedCounts[key] = (mergedCounts[key] ?? 0) + (capSummary.categoryCounts[key] ?? 0);
-  }
-  const totalRedacted = summary.redactedCount + capSummary.redactedCount;
-
-  const redactionMeta: TapeSession['redaction'] =
-    summary.keyFingerprint !== undefined
-      ? {
-          enabled,
-          policyVersion: '1',
-          mode,
-          redactedCount: totalRedacted,
-          keyFingerprint: summary.keyFingerprint,
+  // Redact request/response payloads without double-redacting pre-serialized `matchKey`,
+  // then recompute `matchKey` from redacted `request.params` for exact parity.
+  const redactedEntries = enabled
+    ? session.entries.map((entry) => {
+        if (entry.kind === 'notification') {
+          const params =
+            entry.params !== undefined ? redactNodeIterative(ctx, entry.params, false) : undefined;
+          return {
+            ...entry,
+            ...(params !== undefined ? { params } : {}),
+          };
         }
-      : {
-          enabled,
-          policyVersion: '1',
-          mode,
-          redactedCount: totalRedacted,
+        const redactedParams =
+          entry.request.params !== undefined
+            ? redactNodeIterative(ctx, entry.request.params, false)
+            : undefined;
+        const redactedResponse = redactNodeIterative(
+          ctx,
+          entry.response,
+          false,
+        ) as typeof entry.response;
+        const redactedNotifications = redactNodeIterative(
+          ctx,
+          entry.emittedNotifications,
+          false,
+        ) as typeof entry.emittedNotifications;
+        return {
+          ...entry,
+          request: redactedParams !== undefined ? { params: redactedParams } : {},
+          response: redactedResponse,
+          emittedNotifications: redactedNotifications,
+          matchKey: computeMatchKey(entry.method, redactedParams, ignoreArgPaths),
         };
+      })
+    : session.entries;
+
+  const redactedCapabilities = enabled
+    ? (redactNodeIterative(
+        ctx,
+        session.capabilitiesSnapshot,
+        false,
+      ) as typeof session.capabilitiesSnapshot)
+    : session.capabilitiesSnapshot;
+
+  const redactedServerInfo = enabled
+    ? (redactNodeIterative(ctx, session.serverInfo, false) as typeof session.serverInfo)
+    : session.serverInfo;
+
+  const redactedProtocolVersion = enabled
+    ? (redactNodeIterative(ctx, session.protocolVersion, false) as string)
+    : session.protocolVersion;
+
+  const keyFingerprint =
+    enabled && policy.keyLabel !== undefined && policy.keyLabel.length > 0
+      ? crypto.sha256Hex(UTF8_ENCODER.encode(policy.keyLabel)).slice(0, 12)
+      : undefined;
 
   const nextSession: TapeSession = {
     ...session,
+    protocolVersion: redactedProtocolVersion,
+    serverInfo: redactedServerInfo,
     capabilitiesSnapshot: redactedCapabilities,
     entries: redactedEntries,
-    redaction: redactionMeta,
+    redaction:
+      keyFingerprint !== undefined
+        ? {
+            enabled,
+            policyVersion: '1',
+            mode,
+            redactedCount: ctx.redactedCount,
+            keyFingerprint,
+          }
+        : {
+            enabled,
+            policyVersion: '1',
+            mode,
+            redactedCount: ctx.redactedCount,
+          },
   };
 
   const digest = computeTapeDigest(nextSession, crypto);
   const mergedSummary: RedactionSummary =
-    summary.keyFingerprint !== undefined
+    keyFingerprint !== undefined
       ? {
-          redactedCount: totalRedacted,
-          categoryCounts: mergedCounts,
-          keyFingerprint: summary.keyFingerprint,
+          redactedCount: ctx.redactedCount,
+          categoryCounts: ctx.categoryCounts,
+          keyFingerprint,
         }
       : {
-          redactedCount: totalRedacted,
-          categoryCounts: mergedCounts,
+          redactedCount: ctx.redactedCount,
+          categoryCounts: ctx.categoryCounts,
         };
 
   return { session: nextSession, digest, summary: mergedSummary };
 }
 
-function scanStringForSecrets(text: string, path: string, hits: ResidualSecretHit[]): void {
-  for (const rule of SECRET_PATTERNS) {
-    rule.regex.lastIndex = 0;
-    let match = rule.regex.exec(text);
-    while (match !== null) {
-      const value = match[0];
-      if (!isSyntheticMarker(value)) {
-        hits.push({
-          path,
-          category: rule.category,
-          message: `Detected unredacted ${rule.category} pattern`,
-        });
+export function scanStringForSecrets(text: string, path: string, hits: ResidualSecretHit[]): void {
+  if (text.length < 6) return;
+  const dbPlaceholderSpans = collectDbPlaceholderSpans(text);
+  if (FAST_SECRET_PREFILTER.test(text)) {
+    for (const rule of SECRET_PATTERNS) {
+      rule.regex.lastIndex = 0;
+      let match = rule.regex.exec(text);
+      while (match !== null) {
+        const value = match[0];
+        const coveredByDb =
+          rule.category === 'email' &&
+          isCoveredBySpans(match.index, match.index + value.length, dbPlaceholderSpans);
+        if (!coveredByDb && !isRedactedPlaceholder(value)) {
+          hits.push({
+            path,
+            category: rule.category,
+            message: `Detected unredacted ${rule.category} pattern`,
+          });
+        }
+        match = rule.regex.exec(text);
       }
-      match = rule.regex.exec(text);
+      rule.regex.lastIndex = 0;
     }
-    rule.regex.lastIndex = 0;
   }
 
   if (text.length >= 24) {
@@ -483,32 +867,44 @@ function scanStringForSecrets(text: string, path: string, hits: ResidualSecretHi
 
 export function scanResidualSecrets(value: unknown, rootPath = '$'): readonly ResidualSecretHit[] {
   const hits: ResidualSecretHit[] = [];
+  const stack: { readonly node: unknown; readonly path: string }[] = [
+    { node: value, path: rootPath },
+  ];
 
-  const visit = (node: unknown, path: string): void => {
-    if (node === null || node === undefined) return;
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item === undefined) break;
+    const { node, path } = item;
+    if (node === null || node === undefined) continue;
+
     if (typeof node === 'string') {
       const nested = tryParseNestedJson(node);
       if (nested !== undefined) {
-        visit(nested, `${path}<json>`);
-        return;
+        stack.push({ node: nested, path: `${path}<json>` });
+        continue;
       }
       scanStringForSecrets(node, path, hits);
-      return;
+      continue;
     }
+
     if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i++) {
-        visit(node[i], `${path}[${i}]`);
+      for (let i = node.length - 1; i >= 0; i--) {
+        stack.push({ node: node[i], path: `${path}[${i}]` });
       }
-      return;
+      continue;
     }
+
     if (typeof node === 'object') {
       const record = node as Record<string, unknown>;
-      for (const key of Object.keys(record)) {
-        visit(record[key], `${path}.${key}`);
+      const keys = Object.keys(record);
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const key = keys[i];
+        if (key === undefined) continue;
+        scanStringForSecrets(key, `${path}.<key:${key.slice(0, 24)}>`, hits);
+        stack.push({ node: record[key], path: `${path}.${key}` });
       }
     }
-  };
+  }
 
-  visit(value, rootPath);
   return hits;
 }

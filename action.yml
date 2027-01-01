@@ -1,5 +1,5 @@
 name: 'ReelMCP Verify & Diff'
-description: 'Verify zero secret/canary leaks in MCP tapes and catch breaking JSON Schema changes in CI using @ghost-alpha/reelmcp.'
+description: 'Verify zero secret/canary leaks in MCP tapes and catch breaking schema, token-budget, and rug-pull changes in CI using @ghost-alpha/reelmcp.'
 author: 'Ghost Alpha'
 
 branding:
@@ -26,6 +26,14 @@ inputs:
     description: 'Newline-separated list of plaintext canary secrets that must never appear.'
     required: false
     default: ''
+  max-token-delta:
+    description: 'Optional maximum allowed net upfront context-window token increase during diff.'
+    required: false
+    default: ''
+  strict-descriptions:
+    description: 'Fail on any tool/resource/prompt description mutation ("true" or "false").'
+    required: false
+    default: 'false'
   fail-on-breaking:
     description: 'Fail the workflow if breaking MCP schema changes are detected ("true" or "false").'
     required: false
@@ -61,6 +69,8 @@ runs:
         INPUT_TAPE: ${{ inputs.tape }}
         INPUT_BASE_TAPE: ${{ inputs.base-tape }}
         INPUT_CANARIES: ${{ inputs.canaries }}
+        INPUT_MAX_TOKEN_DELTA: ${{ inputs.max-token-delta }}
+        INPUT_STRICT_DESCRIPTIONS: ${{ inputs.strict-descriptions }}
         INPUT_FAIL_ON_BREAKING: ${{ inputs.fail-on-breaking }}
         INPUT_SUMMARY: ${{ inputs.summary }}
       run: |
@@ -75,14 +85,18 @@ runs:
           const tape = resolve((process.env.INPUT_TAPE ?? "").trim());
           const baseTapeRaw = (process.env.INPUT_BASE_TAPE ?? "").trim();
           const failOnBreaking = (process.env.INPUT_FAIL_ON_BREAKING ?? "true").trim() === "true";
+          const strictDescriptions = (process.env.INPUT_STRICT_DESCRIPTIONS ?? "false").trim() === "true";
+          const maxTokenDeltaRaw = (process.env.INPUT_MAX_TOKEN_DELTA ?? "").trim();
           const writeSummary = (process.env.INPUT_SUMMARY ?? "true").trim() === "true";
-          const canaries = (process.env.INPUT_CANARIES ?? "")
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter((line) => line.length > 0);
+          const canariesEnv = process.env.INPUT_CANARIES ?? "";
+          const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
 
           if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
             throw new Error(`Invalid reelmcp version input: ${version}`);
+          }
+
+          if (maxTokenDeltaRaw.length > 0 && !/^\d+$/.test(maxTokenDeltaRaw)) {
+            throw new Error(`Invalid max-token-delta input: ${maxTokenDeltaRaw}`);
           }
 
           const validCommands = new Map([
@@ -112,11 +126,12 @@ runs:
           let breakingCount = 0;
 
           if (command === "verify" || command === "verify-and-diff") {
+            // Pass canaries via env var instead of argv so secrets stay off /proc/cmdline and leading "-" works.
             const args = ["--yes", pkgSpec, "verify", "--tape", tape, "--json"];
-            for (const canary of canaries) {
-              args.push("--canary", canary);
-            }
-            const res = spawnSync("npx", args, { encoding: "utf8" });
+            const res = spawnSync(npxCmd, args, {
+              encoding: "utf8",
+              env: { ...process.env, REELMCP_CANARIES: canariesEnv },
+            });
             if (res.error) throw res.error;
             if (res.status !== 0 && res.stdout.trim().length === 0) {
               console.error(res.stderr || `reelmcp verify exited with status ${String(res.status)}`);
@@ -135,11 +150,14 @@ runs:
               throw new Error("Input \"base-tape\" is required when running diff.");
             }
             const baseTape = resolve(baseTapeRaw);
-            const diffJsonRes = spawnSync(
-              "npx",
-              ["--yes", pkgSpec, "diff", "--base", baseTape, "--candidate", tape, "--format", "json", "--no-fail-on-breaking"],
-              { encoding: "utf8" },
-            );
+            const commonDiffArgs = ["--yes", pkgSpec, "diff", "--base", baseTape, "--candidate", tape, "--no-fail-on-breaking"];
+            if (maxTokenDeltaRaw.length > 0) {
+              commonDiffArgs.push("--max-token-delta", maxTokenDeltaRaw);
+            }
+            if (strictDescriptions) {
+              commonDiffArgs.push("--strict-descriptions");
+            }
+            const diffJsonRes = spawnSync(npxCmd, [...commonDiffArgs, "--format", "json"], { encoding: "utf8" });
             if (diffJsonRes.error) throw diffJsonRes.error;
             if (diffJsonRes.status !== 0) {
               console.error(diffJsonRes.stderr);
@@ -150,11 +168,7 @@ runs:
             breakingCount = Number(diffReport.breakingCount ?? 0);
 
             if (writeSummary && process.env.GITHUB_STEP_SUMMARY) {
-              const mdRes = spawnSync(
-                "npx",
-                ["--yes", pkgSpec, "diff", "--base", baseTape, "--candidate", tape, "--format", "markdown", "--no-fail-on-breaking"],
-                { encoding: "utf8" },
-              );
+              const mdRes = spawnSync(npxCmd, [...commonDiffArgs, "--format", "markdown"], { encoding: "utf8" });
               if (mdRes.status === 0) {
                 appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${mdRes.stdout}\n`);
               }

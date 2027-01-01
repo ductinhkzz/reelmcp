@@ -1,5 +1,10 @@
 export { asMatchKey, asSha256Hex, type MatchKey, type Sha256Hex } from './brand.js';
-export type { DiffSeverity, SchemaDiffChange, SchemaDiffReport } from './diff.js';
+export type {
+  DiffSeverity,
+  SchemaDiffChange,
+  SchemaDiffReport,
+  TokenBudgetSummary,
+} from './diff.js';
 export {
   parseJsonRpcMessage,
   type JsonRpcErrorObject,

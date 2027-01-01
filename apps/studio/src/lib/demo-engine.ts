@@ -1,14 +1,14 @@
-import type {
-  ChaosConfig,
-  ChaosFault,
-  McpTapeV1,
-  SchemaDiffReport,
-  TapeSession,
-  VerifyReport,
+import {
+  parseMcpTapeV1,
+  type ChaosConfig,
+  type ChaosFault,
+  type McpTapeV1,
+  type SchemaDiffReport,
+  type TapeSession,
+  type VerifyReport,
 } from '@ghost-alpha/reelmcp-contracts';
 import {
   ChaosEngine,
-  ReplayMatcher,
   computeMatchKey,
   computeTapeDigest,
   diffTapes,
@@ -109,6 +109,34 @@ function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTape
     },
     redaction: { enabled: true, policyVersion: '1', mode: 'hmac-sha256', redactedCount: 0 },
     entries: [],
+  };
+
+  const lookupParams = {
+    name: 'billing_lookup_customer',
+    arguments: { email: 'alice.chen@acme.example' },
+    headers: { Authorization: 'Bearer tok_demo_stripe_998877665544' },
+  };
+  const createInvoice1Params = {
+    name: 'billing_create_invoice',
+    arguments: {
+      customer_id: 'cus_01HV8DEMO',
+      amount_cents: 4900,
+      currency: 'USD',
+      idempotency_key: 'idem_2027_001',
+    },
+  };
+  const createInvoice2Params = {
+    name: 'billing_create_invoice',
+    arguments: {
+      customer_id: 'cus_02NORTHWIND',
+      amount_cents: 12000,
+      currency: 'EUR',
+      idempotency_key: 'idem_2027_002',
+    },
+  };
+  const refundParams = {
+    name: 'billing_refund_invoice',
+    arguments: { invoice_id: 'inv_9001' },
   };
 
   const candSessionRaw: TapeSession = {
@@ -226,17 +254,8 @@ function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTape
         direction: 'client->server',
         method: 'tools/call',
         toolName: 'billing_lookup_customer',
-        matchKey: computeMatchKey('tools/call', {
-          name: 'billing_lookup_customer',
-          arguments: { email: 'alice.chen@acme.example' },
-        }),
-        request: {
-          params: {
-            name: 'billing_lookup_customer',
-            arguments: { email: 'alice.chen@acme.example' },
-            headers: { Authorization: 'Bearer tok_demo_stripe_998877665544' },
-          },
-        },
+        matchKey: computeMatchKey('tools/call', lookupParams),
+        request: { params: lookupParams },
         response: {
           status: 'result',
           result: {
@@ -266,21 +285,8 @@ function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTape
         direction: 'client->server',
         method: 'tools/call',
         toolName: 'billing_create_invoice',
-        matchKey: computeMatchKey('tools/call', {
-          name: 'billing_create_invoice',
-          arguments: { customer_id: 'cus_01HV8DEMO', amount_cents: 4900, currency: 'USD' },
-        }),
-        request: {
-          params: {
-            name: 'billing_create_invoice',
-            arguments: {
-              customer_id: 'cus_01HV8DEMO',
-              amount_cents: 4900,
-              currency: 'USD',
-              idempotency_key: 'idem_2027_001',
-            },
-          },
-        },
+        matchKey: computeMatchKey('tools/call', createInvoice1Params),
+        request: { params: createInvoice1Params },
         response: {
           status: 'result',
           result: {
@@ -309,21 +315,8 @@ function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTape
         direction: 'client->server',
         method: 'tools/call',
         toolName: 'billing_create_invoice',
-        matchKey: computeMatchKey('tools/call', {
-          name: 'billing_create_invoice',
-          arguments: { customer_id: 'cus_02NORTHWIND', amount_cents: 12000, currency: 'EUR' },
-        }),
-        request: {
-          params: {
-            name: 'billing_create_invoice',
-            arguments: {
-              customer_id: 'cus_02NORTHWIND',
-              amount_cents: 12000,
-              currency: 'EUR',
-              idempotency_key: 'idem_2027_002',
-            },
-          },
-        },
+        matchKey: computeMatchKey('tools/call', createInvoice2Params),
+        request: { params: createInvoice2Params },
         response: {
           status: 'result',
           result: { invoice_id: 'inv_9002', status: 'pending_review', total_cents: 12000 },
@@ -336,13 +329,8 @@ function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTape
         direction: 'client->server',
         method: 'tools/call',
         toolName: 'billing_refund_invoice',
-        matchKey: computeMatchKey('tools/call', {
-          name: 'billing_refund_invoice',
-          arguments: { invoice_id: 'inv_9001' },
-        }),
-        request: {
-          params: { name: 'billing_refund_invoice', arguments: { invoice_id: 'inv_9001' } },
-        },
+        matchKey: computeMatchKey('tools/call', refundParams),
+        request: { params: refundParams },
         response: {
           status: 'error',
           error: { code: -32002, message: 'Refund requires manager approval above $40' },
@@ -386,33 +374,33 @@ function buildDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTape
 }
 
 let cachedPair: { readonly baseTape: McpTapeV1; readonly tape: McpTapeV1 } | null = null;
+let customTape: McpTapeV1 | null = null;
 
-function getDemoPair(): { readonly baseTape: McpTapeV1; readonly tape: McpTapeV1 } {
-  if (cachedPair === null) {
-    cachedPair = buildDemoPair();
-  }
-  return cachedPair;
+function getActiveTape(): McpTapeV1 {
+  if (customTape !== null) return customTape;
+  if (cachedPair === null) cachedPair = buildDemoPair();
+  return cachedPair.tape;
 }
 
 export function demoFetchSession(): StudioSessionPayload {
-  const { baseTape, tape } = getDemoPair();
+  if (cachedPair === null) cachedPair = buildDemoPair();
+  const tape = customTape ?? cachedPair.tape;
+  const baseTape = customTape !== null ? null : cachedPair.baseTape;
   return {
     tape,
     baseTape,
     verifyReport: verifyTape(tape, DEMO_CRYPTO),
-    diffReport: diffTapes(baseTape, tape),
+    diffReport: baseTape !== null ? diffTapes(baseTape, tape) : null,
   };
 }
 
 export function demoVerifyCanaries(canaries: readonly string[]): VerifyReport {
-  const { tape } = getDemoPair();
-  return verifyTape(tape, DEMO_CRYPTO, { canaries });
+  return verifyTape(getActiveTape(), DEMO_CRYPTO, { canaries });
 }
 
 export function demoSimulateChaos(config: ChaosConfig): ChaosSimulationResponse {
-  const { tape } = getDemoPair();
+  const tape = getActiveTape();
   const engine = new ChaosEngine(config, DEMO_CRYPTO);
-  const matcher = new ReplayMatcher(tape, { matchMode: 'canonical-args' });
   const callCounts = new Map<string, number>();
 
   const outcomes: ChaosSimulationOutcome[] = tape.session.entries
@@ -423,7 +411,6 @@ export function demoSimulateChaos(config: ChaosConfig): ChaosSimulationResponse 
       callCounts.set(key, callIndex + 1);
       const decision = engine.evaluate(entry.method, entry.toolName, callIndex);
       if (decision.kind === 'inject') {
-        matcher.recordChaosInjection();
         return {
           seq: entry.seq,
           method: entry.method,
@@ -448,4 +435,14 @@ export function demoSimulateChaos(config: ChaosConfig): ChaosSimulationResponse 
     });
 
   return { seed: config.seed, outcomes };
+}
+
+export function demoLoadCustomTapeFromText(rawText: string): StudioSessionPayload {
+  const parsed = JSON.parse(rawText) as unknown;
+  const validated = parseMcpTapeV1(parsed);
+  if (!validated.ok) {
+    throw new Error(`Invalid tape file: ${validated.error.message}`);
+  }
+  customTape = validated.value;
+  return demoFetchSession();
 }

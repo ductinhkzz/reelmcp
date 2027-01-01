@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, GitCompareArrows } from 'lucide-react';
 import type { SchemaDiffReport } from '@ghost-alpha/reelmcp-contracts';
 import { formatDiffMarkdown } from '@ghost-alpha/reelmcp-core';
@@ -9,6 +9,14 @@ interface SchemaDiffPanelProps {
 
 export function SchemaDiffPanel({ report }: SchemaDiffPanelProps) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   if (report === null) {
     return (
@@ -29,7 +37,11 @@ export function SchemaDiffPanel({ report }: SchemaDiffPanelProps) {
     try {
       await navigator.clipboard.writeText(formatDiffMarkdown(report));
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1800);
     } catch {
       // Ignore clipboard failures in restricted environments.
     }
@@ -44,8 +56,11 @@ export function SchemaDiffPanel({ report }: SchemaDiffPanelProps) {
           </h2>
           <p className="text-xs text-zinc-400">
             Contravariant <code className="font-mono text-zinc-200">inputSchema</code> · Covariant{' '}
-            <code className="font-mono text-zinc-200">outputSchema</code> · Cycle-safe{' '}
-            <code className="font-mono text-zinc-200">$ref</code> traversal
+            <code className="font-mono text-zinc-200">outputSchema</code> · RFC-6901{' '}
+            <code className="font-mono text-zinc-200">$ref</code> cycle-safe traversal
+            {report.tokenBudget !== undefined
+              ? ` · Tokens: ${report.tokenBudget.baseTokens} → ${report.tokenBudget.candidateTokens} (${report.tokenBudget.deltaTokens >= 0 ? `+${report.tokenBudget.deltaTokens}` : String(report.tokenBudget.deltaTokens)})`
+              : ''}
           </p>
         </div>
         <div className="flex items-center gap-2">

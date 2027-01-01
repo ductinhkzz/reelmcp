@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { runDiffCommand } from './commands/diff.js';
 import { runRecordCommand } from './commands/record.js';
 import { runReplayCommand } from './commands/replay.js';
+import { runSnapshotCommand } from './commands/snapshot.js';
 import { runStudioCommand } from './commands/studio.js';
 import { runVerifyCommand } from './commands/verify.js';
 import type { IoStreams } from './io.js';
@@ -11,14 +12,15 @@ import { readCliVersion } from './version.js';
 
 function usageText(): string {
   return [
-    'reelmcp — Deterministic Record, Replay, Chaos & Verification Harness for MCP',
+    'reelmcp — Deterministic CI Contract, Canary, Token-Budget & Chaos Gate for MCP',
     '',
     'Usage:',
+    '  reelmcp snapshot --out <tape.json> [--timeout-ms 15000] -- <cmd> [args...]',
     '  reelmcp record --out <tape.json> [--secret-env ENV] [--zero-telemetry] -- <cmd> [args...]',
     '  reelmcp record --out <tape.json> --upstream <http://...> [--port 0]',
-    '  reelmcp replay --tape <tape.json> [--transport stdio|http] [--match canonical-args|exact|sequence|fuzzy-subset] [--chaos-config chaos.json]',
+    '  reelmcp replay --tape <tape.json> [--transport stdio|http] [--match canonical-args|exact|sequence|fuzzy-subset] [--chaos-config chaos.json] [--max-identical-calls N] [--max-total-calls N]',
     '  reelmcp verify --tape <tape.json> [--canary <secret>...] [--json]',
-    '  reelmcp diff --base <old.tape.json> --candidate <new.tape.json> [--format text|json|markdown]',
+    '  reelmcp diff --base <old.tape.json> --candidate <new.tape.json> [--format text|json|markdown] [--max-token-delta N] [--strict-descriptions]',
     '  reelmcp studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]',
     '  reelmcp --version | --help',
     '',
@@ -42,6 +44,8 @@ export async function runCli(
 
   try {
     switch (cmd) {
+      case 'snapshot':
+        return await runSnapshotCommand(argv.slice(1), io, signal);
       case 'record':
         return await runRecordCommand(argv.slice(1), io, signal);
       case 'replay':

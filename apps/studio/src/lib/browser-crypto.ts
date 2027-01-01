@@ -1,4 +1,4 @@
-import { asSha256Hex, type Sha256Hex } from '@ghost-alpha/reelmcp-contracts';
+import { asSha256Hex, type Sha256Hex } from '@ghost-alpha/reelmcp-contracts/brand';
 import type { CryptoPrfPort } from '@ghost-alpha/reelmcp-core';
 
 // FIPS 180-4 SHA-256 initial hash values and round constants.
@@ -17,6 +17,13 @@ const K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
+const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0'),
+);
+
+const SCRATCH_HASH = new Uint32Array(8);
+const SCRATCH_W = new Uint32Array(64);
+
 function rotr(value: number, shift: number): number {
   return (value >>> shift) | (value << (32 - shift));
 }
@@ -31,34 +38,33 @@ function sha256Bytes(input: Uint8Array): Uint8Array {
   const view = new DataView(padded.buffer);
   view.setBigUint64(paddedLen - 8, bitLen, false);
 
-  const hash = new Uint32Array(H0);
-  const w = new Uint32Array(64);
+  SCRATCH_HASH.set(H0);
 
   for (let offset = 0; offset < paddedLen; offset += 64) {
     for (let i = 0; i < 16; i++) {
-      w[i] = view.getUint32(offset + i * 4, false);
+      SCRATCH_W[i] = view.getUint32(offset + i * 4, false);
     }
     for (let i = 16; i < 64; i++) {
-      const w15 = w[i - 15] ?? 0;
-      const w2 = w[i - 2] ?? 0;
+      const w15 = SCRATCH_W[i - 15] ?? 0;
+      const w2 = SCRATCH_W[i - 2] ?? 0;
       const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3);
       const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10);
-      w[i] = ((w[i - 16] ?? 0) + s0 + (w[i - 7] ?? 0) + s1) >>> 0;
+      SCRATCH_W[i] = ((SCRATCH_W[i - 16] ?? 0) + s0 + (SCRATCH_W[i - 7] ?? 0) + s1) >>> 0;
     }
 
-    let a = hash[0] ?? 0;
-    let b = hash[1] ?? 0;
-    let c = hash[2] ?? 0;
-    let d = hash[3] ?? 0;
-    let e = hash[4] ?? 0;
-    let f = hash[5] ?? 0;
-    let g = hash[6] ?? 0;
-    let h = hash[7] ?? 0;
+    let a = SCRATCH_HASH[0] ?? 0;
+    let b = SCRATCH_HASH[1] ?? 0;
+    let c = SCRATCH_HASH[2] ?? 0;
+    let d = SCRATCH_HASH[3] ?? 0;
+    let e = SCRATCH_HASH[4] ?? 0;
+    let f = SCRATCH_HASH[5] ?? 0;
+    let g = SCRATCH_HASH[6] ?? 0;
+    let h = SCRATCH_HASH[7] ?? 0;
 
     for (let i = 0; i < 64; i++) {
       const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
       const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + s1 + ch + (K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
+      const temp1 = (h + s1 + ch + (K[i] ?? 0) + (SCRATCH_W[i] ?? 0)) >>> 0;
       const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
       const maj = (a & b) ^ (a & c) ^ (b & c);
       const temp2 = (s0 + maj) >>> 0;
@@ -73,20 +79,20 @@ function sha256Bytes(input: Uint8Array): Uint8Array {
       a = (temp1 + temp2) >>> 0;
     }
 
-    hash[0] = ((hash[0] ?? 0) + a) >>> 0;
-    hash[1] = ((hash[1] ?? 0) + b) >>> 0;
-    hash[2] = ((hash[2] ?? 0) + c) >>> 0;
-    hash[3] = ((hash[3] ?? 0) + d) >>> 0;
-    hash[4] = ((hash[4] ?? 0) + e) >>> 0;
-    hash[5] = ((hash[5] ?? 0) + f) >>> 0;
-    hash[6] = ((hash[6] ?? 0) + g) >>> 0;
-    hash[7] = ((hash[7] ?? 0) + h) >>> 0;
+    SCRATCH_HASH[0] = ((SCRATCH_HASH[0] ?? 0) + a) >>> 0;
+    SCRATCH_HASH[1] = ((SCRATCH_HASH[1] ?? 0) + b) >>> 0;
+    SCRATCH_HASH[2] = ((SCRATCH_HASH[2] ?? 0) + c) >>> 0;
+    SCRATCH_HASH[3] = ((SCRATCH_HASH[3] ?? 0) + d) >>> 0;
+    SCRATCH_HASH[4] = ((SCRATCH_HASH[4] ?? 0) + e) >>> 0;
+    SCRATCH_HASH[5] = ((SCRATCH_HASH[5] ?? 0) + f) >>> 0;
+    SCRATCH_HASH[6] = ((SCRATCH_HASH[6] ?? 0) + g) >>> 0;
+    SCRATCH_HASH[7] = ((SCRATCH_HASH[7] ?? 0) + h) >>> 0;
   }
 
   const out = new Uint8Array(32);
   const outView = new DataView(out.buffer);
   for (let i = 0; i < 8; i++) {
-    outView.setUint32(i * 4, hash[i] ?? 0, false);
+    outView.setUint32(i * 4, SCRATCH_HASH[i] ?? 0, false);
   }
   return out;
 }
@@ -98,7 +104,11 @@ function sha256Bytes(input: Uint8Array): Uint8Array {
 export class BrowserCryptoPrf implements CryptoPrfPort {
   sha256Hex(data: Uint8Array): Sha256Hex {
     const digest = sha256Bytes(data);
-    return asSha256Hex(Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join(''));
+    let hex = '';
+    for (let i = 0; i < digest.byteLength; i++) {
+      hex += HEX_TABLE[digest[i] ?? 0] ?? '00';
+    }
+    return asSha256Hex(hex);
   }
 
   hmacSha256(key: Uint8Array, message: Uint8Array): Uint8Array {

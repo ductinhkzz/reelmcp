@@ -6,6 +6,8 @@ Record live Model Context Protocol (MCP) sessions (`stdio` or Streamable HTTP) i
 
 > Built in strict TypeScript (Hexagonal monorepo, zero-dependency browser-portable core, zero `node:*` imports in `contracts`/`core`, `oxlint --deny-warnings`, `knip` clean).
 
+**Links:** [Interactive Browser Studio Demo](https://ductinhkzz.github.io/reelmcp/) · [npm (`@ghost-alpha/reelmcp`)](https://www.npmjs.com/package/@ghost-alpha/reelmcp) · [Benchmarks](./BENCHMARKS.md) · [Testing Strategy](./TESTING.md)
+
 ## Try It in 5 Seconds (100% Offline, Zero API Keys)
 
 ```bash
@@ -56,6 +58,21 @@ reelmcp diff --base ./v1.mcp-tape.json --candidate ./v2.mcp-tape.json \
 reelmcp studio --tape ./v2.mcp-tape.json --base ./v1.mcp-tape.json --port 4343
 ```
 
+## GitHub Action
+
+Install globally or run via `npx @ghost-alpha/reelmcp`, or drop **`ReelMCP Verify & Diff`** into any pull-request workflow to verify zero canary/secret leaks and block breaking MCP schema, token-budget, or rug-pull description changes:
+
+```yaml
+- name: Verify & Diff MCP Tape
+  uses: ductinhkzz/reelmcp@v0.1.2
+  with:
+    command: verify-and-diff
+    base-tape: ./tapes/baseline.mcp-tape.json
+    tape: ./tapes/candidate.mcp-tape.json
+    max-token-delta: '500'
+    canaries: ${{ secrets.REELMCP_CANARIES }}
+```
+
 ## Studio Demo & Drag-and-Drop Inspection
 
 The standalone Studio runs the real `@ghost-alpha/reelmcp-core` engine client-side in your browser (`0` backend, `0` uploads). You can drag and drop any local `.mcp-tape.json` onto the Studio window to inspect its waterfall timeline, run canary scans, and simulate seeded chaos presets derived dynamically from your tape's tools.
@@ -64,7 +81,7 @@ The standalone Studio runs the real `@ghost-alpha/reelmcp-core` engine client-si
 
 - **5-Tier Testing Strategy:** See [TESTING.md](./TESTING.md) (`pnpm check`, `pnpm run test:security`, `pnpm run test:fuzz`, 7-fault real-transport chaos E2E, and `action.yml` functional injection tests).
 - **Zero-Bypass Hard Gate:** `tsc -b`, `oxlint --deny-warnings`, `oxfmt --check`, `knip` (0 issues), `vitest`.
-- **Measured Performance (`pnpm run bench:check`):** `581,925 frames/s` WireFramer, `777,255 matches/s` ReplayMatcher (`34.0 MB` heap for 10,000 entries), `25.09 ms` for 1,000 cyclic `$ref` tool diffs, `73.96 KB` gzip CLI Studio (`0` Zod). Full breakdown in [BENCHMARKS.md](./BENCHMARKS.md).
+- **Measured Performance (`pnpm run bench:check`):** `581,925 frames/s` WireFramer, `777,255 matches/s` ReplayMatcher (`34.0 MB` heap for 10,000 entries), `14.70 ms` for 1,000 cyclic `$ref` tool diffs, `73.96 KB` gzip CLI Studio (`0` Zod). Full breakdown in [BENCHMARKS.md](./BENCHMARKS.md).
 
 ## Architecture
 

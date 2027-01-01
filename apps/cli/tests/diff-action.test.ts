@@ -113,6 +113,12 @@ describe('CLI diff & action.yml security', () => {
   it('enforces injection-safe composite GitHub Action manifest invariants and executes cleanly', async () => {
     const content = readFileSync(ACTION_YML, 'utf8');
     expect(content).toContain("using: 'composite'");
+    const descMatch = /^description:\s*'([^']+)'$/m.exec(content);
+    expect(descMatch).not.toBeNull();
+    expect((descMatch?.[1] ?? '').length).toBeLessThanOrEqual(125);
+    expect(content).toContain('branding:');
+    expect(content).toContain("icon: 'shield'");
+    expect(content).toContain("color: 'green'");
     const runIdx = content.indexOf('run: |');
     expect(runIdx).toBeGreaterThan(-1);
     const runBlock = content.slice(runIdx);

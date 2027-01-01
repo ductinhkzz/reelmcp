@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2027-01-02
+
+### Changed
+
+- **Schema Diff Performance:** Replaced redundant key-sorting `canonicalJson` with native `JSON.stringify` in `estimateCapabilitiesTokens`, cutting 1,000-tool cyclic `$ref` diff time from `25.09 ms` to `14.70 ms` with identical token counts.
+- **GitHub Actions Marketplace Readiness:** Shortened `action.yml` description to `<= 125` characters, bumped default CLI version to `0.1.2`, and added GitHub Action usage docs to `README.md`.
+
 ## [0.1.1] - 2027-01-02
 
 ### Added

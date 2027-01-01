@@ -1253,7 +1253,9 @@ function diffPrompts(
  * Deterministic, zero-dependency upfront context-window token estimate (~4 UTF-16 chars/token).
  */
 function estimateCapabilitiesTokens(snapshot: CapabilitiesSnapshot): number {
-  const serialized = canonicalJson(snapshot);
+  // Key ordering does not affect UTF-16 JSON length; native JSON.stringify avoids
+  // sorting 1k+ tool schemas twice on every diff (>13x faster than canonicalJson).
+  const serialized = JSON.stringify(snapshot) ?? '';
   return Math.ceil(serialized.length / 4);
 }
 

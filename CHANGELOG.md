@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-02
+
+### Added
+
+- **Per-Tool Context-Window Token Budgets (`@ghost-alpha/reelmcp-contracts`, `@ghost-alpha/reelmcp-core`, `@ghost-alpha/reelmcp`, `action.yml`):**
+  - Added `--max-tool-tokens` and `--max-tool-token-delta` gates across `diffCapabilities`, `auditCapabilities`, `reelmcp audit` / `diff` / `check`, and GitHub Action inputs (`max-tool-tokens`, `max-tool-token-delta`) so individual tool bloat fails CI even when the net snapshot delta is `<= 0`.
+  - Added `'tool-token-budget-exceeded'` to `AuditFindingKind`, `maxToolTokens` to `McpAuditReport`, and `effectHint` to `ToolTokenBreakdown`.
+- **Extended MCP & WebMCP Tool Annotation Validation and Diffing:**
+  - Preserved and validated `annotations.effectHint` (`"none" | "modifies" | "consequential" | "unknown"`) in both `.mcp-tape.json` tapes and `reelmcp.lock.json` lockfiles.
+  - Flagged `effectHint` risk escalations (`TOOL_EFFECT_HINT_ESCALATED`), `idempotentHint` downgrades (`TOOL_IDEMPOTENCY_DOWNGRADED`), and `openWorldHint` escalations (`TOOL_OPEN_WORLD_ESCALATED`), while treating clean `readOnlyHint: true` → `effectHint: "none"` migrations as informational (`TOOL_ANNOTATION_MIGRATED`).
+  - Recognized `effectHint` as a valid safety annotation in `auditCapabilities` text/Markdown reporting.
+
+### Changed
+
+- Documented dynamic replay argument stripping (`--ignore-arg` / `ignoreArgPaths`) and the 4 `ReplayMatcher` modes in `README.md` and CLI `--help`, and bumped default `action.yml` / `README.md` tags to `0.3.0`.
+
 ## [0.2.0] - 2027-01-02
 
 ### Added

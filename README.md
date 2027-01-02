@@ -126,7 +126,7 @@ Install globally or run via `npx @ghost-alpha/reelmcp`, or drop **`ReelMCP Verif
 
 ```yaml
 - name: Check MCP Lockfile & Token Budget
-  uses: ductinhkzz/reelmcp@v0.2.0
+  uses: ductinhkzz/reelmcp@v0.3.0
   with:
     command: check
     lockfile: ./reelmcp.lock.json
@@ -136,7 +136,7 @@ Install globally or run via `npx @ghost-alpha/reelmcp`, or drop **`ReelMCP Verif
     strict-descriptions: 'true'
 
 - name: Verify & Diff MCP Tape
-  uses: ductinhkzz/reelmcp@v0.2.0
+  uses: ductinhkzz/reelmcp@v0.3.0
   with:
     command: verify-and-diff
     base-tape: ./tapes/baseline.mcp-tape.json

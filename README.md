@@ -1,12 +1,20 @@
 # ReelMCP
 
+[![CI](https://github.com/ductinhkzz/reelmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ductinhkzz/reelmcp/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@ghost-alpha/reelmcp?color=16a34a)](https://www.npmjs.com/package/@ghost-alpha/reelmcp)
+[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-ReelMCP%20Verify%20%26%20Diff-16a34a?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/reelmcp-verify-diff)
+[![Live Studio Demo](https://img.shields.io/badge/Live%20Studio-Browser%20Demo-0ea5e9)](https://ductinhkzz.github.io/reelmcp/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 **Deterministic CI Contract, Canary, Token-Budget & Chaos Gate for MCP Servers and AI Agents.**
 
 Record live Model Context Protocol (MCP) sessions (`stdio` or Streamable HTTP) into canonical, redacted `0o600` `.mcp-tape.json` cassettes — then replay offline with reproducible seeded chaos, block breaking schema regressions, prevent upfront context-window token bloat, detect tool-poisoning rug-pull descriptions, and prove zero secret/canary leaks in CI.
 
 > Built in strict TypeScript (Hexagonal monorepo, zero-dependency browser-portable core, zero `node:*` imports in `contracts`/`core`, `oxlint --deny-warnings`, `knip` clean).
 
-**Links:** [Interactive Browser Studio Demo](https://ductinhkzz.github.io/reelmcp/) · [npm (`@ghost-alpha/reelmcp`)](https://www.npmjs.com/package/@ghost-alpha/reelmcp) · [Benchmarks](./BENCHMARKS.md) · [Testing Strategy](./TESTING.md)
+**Links:** [Interactive Browser Studio Demo](https://ductinhkzz.github.io/reelmcp/) · [GitHub Action](https://github.com/marketplace/actions/reelmcp-verify-diff) · [npm (`@ghost-alpha/reelmcp`)](https://www.npmjs.com/package/@ghost-alpha/reelmcp) · [Benchmarks](./BENCHMARKS.md) · [Testing Strategy](./TESTING.md)
+
+![ReelMCP Studio — Interactive Waterfall, Canary Verifier, Schema Diff & Seeded Chaos Sandbox](https://raw.githubusercontent.com/ductinhkzz/reelmcp/main/docs/assets/studio-preview.png)
 
 ## Try It in 5 Seconds (100% Offline, Zero API Keys)
 

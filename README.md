@@ -99,8 +99,16 @@ reelmcp studio --tape ./v2.mcp-tape.json --base ./v1.mcp-tape.json --port 4343
 Install globally or run via `npx @ghost-alpha/reelmcp`, or drop **`ReelMCP Verify & Diff`** into any pull-request workflow to verify zero canary/secret leaks and block breaking MCP schema, token-budget, or rug-pull description changes:
 
 ```yaml
+- name: Check MCP Lockfile & Token Budget
+  uses: ductinhkzz/reelmcp@v0.2.0
+  with:
+    command: check
+    lockfile: ./reelmcp.lock.json
+    max-token-delta: '500'
+    strict-descriptions: 'true'
+
 - name: Verify & Diff MCP Tape
-  uses: ductinhkzz/reelmcp@v0.1.2
+  uses: ductinhkzz/reelmcp@v0.2.0
   with:
     command: verify-and-diff
     base-tape: ./tapes/baseline.mcp-tape.json

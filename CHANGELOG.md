@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2027-01-02
+
+### Added
+
+- **Offline MCP Lockfile, Audit & Token-Budget CI Gate (`@ghost-alpha/reelmcp-contracts`, `@ghost-alpha/reelmcp-core`, `@ghost-alpha/reelmcp`):**
+  - Added canonical `McpLockfileV1` / `McpAuditReport` / `McpLockCheckReport` schemas and pure browser-portable engine (`auditCapabilities`, `buildMcpLockfile`, `checkMcpLockfile`) delivering upfront context token leaderboards, cross-server tool-shadowing detection, description poisoning/annotation checks, and fast-path SHA-256 lockfile verification with RFC-6901 schema drift diffing.
+  - Added `reelmcp audit`, `reelmcp lock`, `reelmcp check`, and zero-clone `reelmcp demo` CLI commands, plus zero-arg `reelmcp studio` preloaded with the built-in demo pair.
+- **Streamable HTTP Snapshotting & Project Config Discovery (`@ghost-alpha/reelmcp-transports`):**
+  - Added `snapshotHttpServer` supporting arbitrary endpoint URLs, both `application/json` and `text/event-stream` SSE responses, custom headers (`--header`, `--header-env`), and `Mcp-Session-Id` propagation.
+  - Added `discoverMcpServers`, `writeLockfileAtomic`, and `readLockfile` discovering `.mcp.json`, `.cursor/mcp.json`, and `.vscode/mcp.json` (explicit `--global` opt-in for global IDE configs) with `${env:VAR}` / `${VAR}` expansion.
+- **GitHub Action `check` Mode (`action.yml`):**
+  - Added `command: check` with optional `tape` input plus `lockfile` and `config` inputs and `$GITHUB_STEP_SUMMARY` Markdown reports.
+
+### Changed
+
+- Captured up to 4 KB of child `stderr` in `snapshotStdioServer` and surfaced it in premature-exit/timeout diagnostics; made `tapePath` optional for in-memory snapshotting.
+- Lowered `engines.node` to `>=20.11.0` across workspace manifests.
+- Updated `README.md` to lead with the offline `audit` → `lock` → `check` workflow and zero-clone `demo`, and bumped default `action.yml` / `README.md` tags to `0.2.0`.
+
 ## [0.1.2] - 2027-01-02
 
 ### Changed

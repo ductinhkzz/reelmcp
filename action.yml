@@ -10,7 +10,7 @@ inputs:
   version:
     description: 'Published @ghost-alpha/reelmcp npm version to execute.'
     required: false
-    default: '0.1.2'
+    default: '0.2.0'
   command:
     description: 'Mode: "verify", "diff", "verify-and-diff", or "check".'
     required: false
@@ -91,7 +91,7 @@ runs:
           import { appendFileSync, existsSync } from "node:fs";
           import { dirname, resolve } from "node:path";
 
-          const version = (process.env.INPUT_VERSION ?? "0.1.2").trim();
+          const version = (process.env.INPUT_VERSION ?? "0.2.0").trim();
           const command = (process.env.INPUT_COMMAND ?? "verify").trim();
           const tapeRaw = (process.env.INPUT_TAPE ?? "").trim();
           const tape = tapeRaw.length > 0 ? resolve(tapeRaw) : "";

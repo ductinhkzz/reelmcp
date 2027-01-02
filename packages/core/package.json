@@ -1,6 +1,6 @@
 {
   "name": "@ghost-alpha/reelmcp-core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Pure browser-portable domain core for reelmcp: RFC-8785 canonical JSON, SHA-256 tape digests, and bounded NDJSON / Content-Length wire framing",
   "keywords": [
     "canonical-json",

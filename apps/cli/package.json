@@ -1,6 +1,6 @@
 {
   "name": "@ghost-alpha/reelmcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "CLI for deterministic record, replay, chaos testing, and zero-leak canary verification of MCP servers and AI agent tool calls",
   "keywords": [
     "ai-agents",

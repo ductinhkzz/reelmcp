@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { AtomicTapeStore } from '@ghost-alpha/reelmcp-transports';
+import { buildCliDemoTapes } from '../demo-fixtures.js';
 import type { IoStreams } from '../io.js';
 import { startStudioServer } from '../studio/server.js';
 
@@ -18,24 +19,28 @@ export async function runStudioCommand(
     },
   });
 
-  const tapePath = parsed.values.tape;
-  if (tapePath === undefined || tapePath.length === 0) {
-    io.stderr.write(
-      'Usage: reelmcp studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]\n',
-    );
-    return 1;
-  }
-
   const port = Number(parsed.values.port ?? '4343');
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     io.stderr.write(`Invalid --port value: ${String(parsed.values.port)}\n`);
     return 1;
   }
 
-  const store = new AtomicTapeStore();
-  const tape = await store.readTape(tapePath, signal);
-  const baseTape =
-    parsed.values.base !== undefined ? await store.readTape(parsed.values.base, signal) : undefined;
+  let tape;
+  let baseTape;
+  const tapePath = parsed.values.tape;
+  if (tapePath === undefined || tapePath.length === 0) {
+    const demo = buildCliDemoTapes();
+    tape = demo.tape;
+    baseTape = demo.baseTape;
+    io.stderr.write('No --tape provided; launching Studio with built-in offline demo pair.\n');
+  } else {
+    const store = new AtomicTapeStore();
+    tape = await store.readTape(tapePath, signal);
+    baseTape =
+      parsed.values.base !== undefined
+        ? await store.readTape(parsed.values.base, signal)
+        : undefined;
+  }
 
   const handle = await startStudioServer({
     tape,

@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { runAuditCommand } from './commands/audit.js';
+import { runCheckCommand } from './commands/check.js';
+import { runDemoCommand } from './commands/demo.js';
 import { runDiffCommand } from './commands/diff.js';
+import { runLockCommand } from './commands/lock.js';
 import { runRecordCommand } from './commands/record.js';
 import { runReplayCommand } from './commands/replay.js';
 import { runSnapshotCommand } from './commands/snapshot.js';
@@ -12,16 +16,20 @@ import { readCliVersion } from './version.js';
 
 function usageText(): string {
   return [
-    'reelmcp — Deterministic CI Contract, Canary, Token-Budget & Chaos Gate for MCP',
+    'reelmcp — 100% Offline MCP Lockfile, Contract & Context-Token-Budget CI Gate',
     '',
     'Usage:',
-    '  reelmcp snapshot --out <tape.json> [--timeout-ms 15000] -- <cmd> [args...]',
+    '  reelmcp audit [--config file] [--global] [--url http://...] [--max-tokens N] [--format text|markdown|json] [-- <cmd> ...]',
+    '  reelmcp lock [--out ./reelmcp.lock.json] [--config file] [--url http://...] [-- <cmd> ...]',
+    '  reelmcp check [--lock ./reelmcp.lock.json] [--config file] [--max-token-delta N] [--strict-descriptions] [--format text|markdown|json]',
+    '  reelmcp demo',
+    '  reelmcp snapshot --out <tape.json> [--url http://...] [--header-env "Authorization=TOKEN"] [-- <cmd> [args...]]',
     '  reelmcp record --out <tape.json> [--secret-env ENV] [--zero-telemetry] -- <cmd> [args...]',
     '  reelmcp record --out <tape.json> --upstream <http://...> [--port 0]',
     '  reelmcp replay --tape <tape.json> [--transport stdio|http] [--match canonical-args|exact|sequence|fuzzy-subset] [--chaos-config chaos.json] [--max-identical-calls N] [--max-total-calls N]',
     '  reelmcp verify --tape <tape.json> [--canary <secret>...] [--json]',
     '  reelmcp diff --base <old.tape.json> --candidate <new.tape.json> [--format text|json|markdown] [--max-token-delta N] [--strict-descriptions]',
-    '  reelmcp studio --tape <tape.json> [--base <base.tape.json>] [--port 4343]',
+    '  reelmcp studio [--tape <tape.json>] [--base <base.tape.json>] [--port 4343]',
     '  reelmcp --version | --help',
     '',
   ].join('\n');
@@ -44,6 +52,14 @@ export async function runCli(
 
   try {
     switch (cmd) {
+      case 'audit':
+        return await runAuditCommand(argv.slice(1), io, signal);
+      case 'lock':
+        return await runLockCommand(argv.slice(1), io, signal);
+      case 'check':
+        return await runCheckCommand(argv.slice(1), io, signal);
+      case 'demo':
+        return runDemoCommand(io);
       case 'snapshot':
         return await runSnapshotCommand(argv.slice(1), io, signal);
       case 'record':

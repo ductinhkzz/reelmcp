@@ -12,14 +12,23 @@ inputs:
     required: false
     default: '0.1.2'
   command:
-    description: 'Mode: "verify", "diff", or "verify-and-diff".'
+    description: 'Mode: "verify", "diff", "verify-and-diff", or "check".'
     required: false
     default: 'verify'
   tape:
-    description: 'Path to the candidate .mcp-tape.json cassette.'
-    required: true
+    description: 'Path to the candidate .mcp-tape.json cassette (required for verify/diff modes).'
+    required: false
+    default: ''
   base-tape:
     description: 'Path to the baseline .mcp-tape.json cassette (required for diff modes).'
+    required: false
+    default: ''
+  lockfile:
+    description: 'Path to reelmcp.lock.json (used when command is "check").'
+    required: false
+    default: './reelmcp.lock.json'
+  config:
+    description: 'Optional MCP config JSON path (used when command is "check").'
     required: false
     default: ''
   canaries:
@@ -68,6 +77,8 @@ runs:
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_TAPE: ${{ inputs.tape }}
         INPUT_BASE_TAPE: ${{ inputs.base-tape }}
+        INPUT_LOCKFILE: ${{ inputs.lockfile }}
+        INPUT_CONFIG: ${{ inputs.config }}
         INPUT_CANARIES: ${{ inputs.canaries }}
         INPUT_MAX_TOKEN_DELTA: ${{ inputs.max-token-delta }}
         INPUT_STRICT_DESCRIPTIONS: ${{ inputs.strict-descriptions }}
@@ -82,8 +93,11 @@ runs:
 
           const version = (process.env.INPUT_VERSION ?? "0.1.2").trim();
           const command = (process.env.INPUT_COMMAND ?? "verify").trim();
-          const tape = resolve((process.env.INPUT_TAPE ?? "").trim());
+          const tapeRaw = (process.env.INPUT_TAPE ?? "").trim();
+          const tape = tapeRaw.length > 0 ? resolve(tapeRaw) : "";
           const baseTapeRaw = (process.env.INPUT_BASE_TAPE ?? "").trim();
+          const lockfile = resolve((process.env.INPUT_LOCKFILE ?? "./reelmcp.lock.json").trim());
+          const configRaw = (process.env.INPUT_CONFIG ?? "").trim();
           const failOnBreaking = (process.env.INPUT_FAIL_ON_BREAKING ?? "true").trim() === "true";
           const strictDescriptions = (process.env.INPUT_STRICT_DESCRIPTIONS ?? "false").trim() === "true";
           const maxTokenDeltaRaw = (process.env.INPUT_MAX_TOKEN_DELTA ?? "").trim();
@@ -111,9 +125,10 @@ runs:
             ["verify", "verify"],
             ["diff", "diff"],
             ["verify-and-diff", "verify-and-diff"],
+            ["check", "check"],
           ]);
           if (validCommands.get(command) === undefined) {
-            throw new Error(`Unsupported command "${command}". Expected verify, diff, or verify-and-diff.`);
+            throw new Error(`Unsupported command "${command}". Expected verify, diff, verify-and-diff, or check.`);
           }
 
           const pkgSpec = `@ghost-alpha/reelmcp@${version}`;
@@ -132,6 +147,49 @@ runs:
           let digest = "";
           let hasBreaking = false;
           let breakingCount = 0;
+
+          if (command === "check") {
+            const checkArgs = ["--yes", pkgSpec, "check", "--lock", lockfile];
+            if (configRaw.length > 0) {
+              checkArgs.push("--config", resolve(configRaw));
+            }
+            if (maxTokenDeltaRaw.length > 0) {
+              checkArgs.push("--max-token-delta", maxTokenDeltaRaw);
+            }
+            if (strictDescriptions) {
+              checkArgs.push("--strict-descriptions");
+            }
+            const jsonRes = runNpx([...checkArgs, "--format", "json"]);
+            if (jsonRes.error) throw jsonRes.error;
+            if (jsonRes.stdout.trim().length === 0) {
+              console.error(jsonRes.stderr || `reelmcp check exited with status ${String(jsonRes.status)}`);
+              process.exit(jsonRes.status ?? 1);
+            }
+            const checkReport = JSON.parse(jsonRes.stdout);
+            verifyPassed = Boolean(checkReport.passed);
+            hasBreaking = Boolean(checkReport.hasBreaking);
+            breakingCount = Number(checkReport.breakingCount ?? 0);
+
+            if (writeSummary && process.env.GITHUB_STEP_SUMMARY) {
+              const mdRes = runNpx([...checkArgs, "--format", "markdown"]);
+              if (mdRes.status === 0) {
+                appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${mdRes.stdout}\n`);
+              } else {
+                console.warn(`::warning::Failed to generate Markdown summary (exit ${String(mdRes.status)}): ${mdRes.stderr}`);
+              }
+            }
+            writeOutput("passed", verifyPassed);
+            writeOutput("digest", digest);
+            writeOutput("has_breaking", hasBreaking);
+            writeOutput("breaking_count", breakingCount);
+            if (failOnBreaking && hasBreaking) process.exit(3);
+            if (!verifyPassed) process.exit(3);
+            process.exit(0);
+          }
+
+          if (!tape) {
+            throw new Error(`Input "tape" is required when command is "${command}".`);
+          }
 
           if (command === "verify" || command === "verify-and-diff") {
             // Pass canaries via env var instead of argv so secrets stay off /proc/cmdline and leading "-" works.

@@ -6,17 +6,34 @@
 [![Live Studio Demo](https://img.shields.io/badge/Live%20Studio-Browser%20Demo-0ea5e9)](https://ductinhkzz.github.io/reelmcp/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**Deterministic CI Contract, Canary, Token-Budget & Chaos Gate for MCP Servers and AI Agents.**
+**100% Offline MCP Lockfile, Contract & Context-Token-Budget CI Gate.**
 
-Record live Model Context Protocol (MCP) sessions (`stdio` or Streamable HTTP) into canonical, redacted `0o600` `.mcp-tape.json` cassettes — then replay offline with reproducible seeded chaos, block breaking schema regressions, prevent upfront context-window token bloat, detect tool-poisoning rug-pull descriptions, and prove zero secret/canary leaks in CI.
+Audit your project's `.mcp.json` / `.cursor/mcp.json` / `.vscode/mcp.json` servers in 5 seconds (stdio **and** Streamable HTTP) — rank upfront context-window token cost, detect cross-server tool shadowing, pin canonical SHA-256 schemas in `reelmcp.lock.json`, and block breaking contract regressions, silent token bloat, and description rug pulls in CI. Zero cloud API calls, zero telemetry, Node.js `>= 20.11.0`.
 
-> Built in strict TypeScript (Hexagonal monorepo, zero-dependency browser-portable core, zero `node:*` imports in `contracts`/`core`, `oxlint --deny-warnings`, `knip` clean).
+> Also includes deterministic offline `.mcp-tape.json` record/replay, 3-layer canary leak verification, and 7-fault seeded chaos testing. Built in strict TypeScript (Hexagonal monorepo, zero-dependency browser-portable core, `oxlint --deny-warnings`, `knip` clean).
 
 **Links:** [Interactive Browser Studio Demo](https://ductinhkzz.github.io/reelmcp/) · [GitHub Action](https://github.com/marketplace/actions/reelmcp-verify-diff) · [npm (`@ghost-alpha/reelmcp`)](https://www.npmjs.com/package/@ghost-alpha/reelmcp) · [Benchmarks](./BENCHMARKS.md) · [Testing Strategy](./TESTING.md)
 
 ![ReelMCP Studio — Interactive Waterfall, Canary Verifier, Schema Diff & Seeded Chaos Sandbox](https://raw.githubusercontent.com/ductinhkzz/reelmcp/main/docs/assets/studio-preview.png)
 
-## Try It in 5 Seconds (100% Offline, Zero API Keys)
+## Try It in 5 Seconds (Zero Clone, Zero API Keys)
+
+```bash
+# Run the built-in audit + lockfile + token-bloat + rug-pull demo straight from npm
+npx @ghost-alpha/reelmcp demo
+
+# Audit MCP servers configured in your current repo (.mcp.json / .cursor/mcp.json / .vscode/mcp.json)
+npx @ghost-alpha/reelmcp audit --max-tokens 15000
+
+# Pin canonical tool/resource/prompt SHA-256 digests + schemas, then gate CI upgrades
+npx @ghost-alpha/reelmcp lock --out ./reelmcp.lock.json
+npx @ghost-alpha/reelmcp check --lock ./reelmcp.lock.json --max-token-delta 500 --strict-descriptions
+
+# Launch loopback-only Studio with built-in demo pair (no --tape required)
+npx @ghost-alpha/reelmcp studio
+```
+
+For the full suite of offline record/replay & chaos demos from source:
 
 ```bash
 git clone https://github.com/ductinhkzz/reelmcp.git && cd reelmcp
@@ -44,8 +61,19 @@ pnpm install && pnpm run demo:all
 ## Core CLI Commands
 
 ```bash
-# Snapshot capabilities (tools, resources, prompts) directly from a live stdio MCP server
+# Audit project-local MCP configs (add --global to include Claude Desktop / global Cursor)
+reelmcp audit --max-tokens 15000 --format markdown
+
+# Lock canonical capability snapshots (stdio or remote Streamable HTTP at any endpoint URL)
+reelmcp lock --out ./reelmcp.lock.json
+reelmcp lock --url https://mcp.example.com/custom --header-env "Authorization=MCP_TOKEN" --out ./reelmcp.lock.json
+
+# Gate PR upgrades against breaking RFC-6901 schema drift, token bloat & description rug pulls
+reelmcp check --lock ./reelmcp.lock.json --max-token-delta 500 --strict-descriptions
+
+# Snapshot capabilities from a live stdio OR Streamable HTTP MCP server
 reelmcp snapshot --out ./baseline.mcp-tape.json -- node ./server.mjs
+reelmcp snapshot --out ./remote.mcp-tape.json --url https://mcp.example.com/mcp --header-env "Authorization=MCP_TOKEN"
 
 # Record a live stdio or authenticated Streamable HTTP session (redacted in memory, 0o600 atomic write)
 reelmcp record --out ./session.mcp-tape.json --zero-telemetry -- node ./server.mjs

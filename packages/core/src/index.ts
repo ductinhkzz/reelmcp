@@ -15,6 +15,16 @@ export {
   type ReplayMatcherOptions,
 } from './replay-matcher.js';
 export {
+  auditCapabilities,
+  buildMcpLockfile,
+  checkMcpLockfile,
+  formatAuditMarkdown,
+  formatAuditText,
+  formatLockCheckMarkdown,
+  formatLockCheckText,
+  type AuditServerInput,
+} from './auditor.js';
+export {
   diffCapabilities,
   diffTapes,
   formatDiffMarkdown,

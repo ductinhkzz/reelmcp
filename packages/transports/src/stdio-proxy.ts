@@ -57,7 +57,7 @@ export interface ServeStdioReplayOptions {
 export interface SnapshotStdioOptions {
   readonly command: string;
   readonly args: readonly string[];
-  readonly tapePath: string;
+  readonly tapePath?: string;
   readonly secretKey: Uint8Array;
   readonly secretEnvName?: string;
   readonly redactionPolicy?: RedactionPolicy;
@@ -304,9 +304,24 @@ export async function snapshotStdioServer(options: SnapshotStdioOptions): Promis
 
   const child = spawn(options.command, [...options.args], {
     shell: false,
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     env: buildSanitizedChildEnv(options.secretEnvName ?? DEFAULT_SECRET_ENV_NAME, options.env),
   });
+
+  const stderrChunks: Buffer[] = [];
+  let stderrBytes = 0;
+  const MAX_STDERR_BYTES = 4096;
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (stderrBytes >= MAX_STDERR_BYTES) return;
+    const remaining = MAX_STDERR_BYTES - stderrBytes;
+    const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+    stderrChunks.push(slice);
+    stderrBytes += slice.length;
+  });
+  const formatWithStderr = (baseMessage: string): string => {
+    const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+    return stderrText.length > 0 ? `${baseMessage}\nServer stderr: ${stderrText}` : baseMessage;
+  };
 
   const framer = new WireFramer();
   const pendingWaiters = new Map<
@@ -320,13 +335,15 @@ export async function snapshotStdioServer(options: SnapshotStdioOptions): Promis
     if (closed) return;
     closed = true;
     for (const waiter of pendingWaiters.values()) {
-      waiter.reject(err ?? new Error('Snapshot server closed unexpectedly'));
+      waiter.reject(err ?? new Error(formatWithStderr('Snapshot server closed unexpectedly')));
     }
     pendingWaiters.clear();
   };
 
   child.on('error', (err) => cleanup(err));
-  child.on('close', () => cleanup(new Error('Snapshot server exited before completing handshake')));
+  child.on('close', () =>
+    cleanup(new Error(formatWithStderr('Snapshot server exited before completing handshake'))),
+  );
   child.stdin?.on('error', () => {
     // Expected if child exits early.
   });
@@ -334,7 +351,7 @@ export async function snapshotStdioServer(options: SnapshotStdioOptions): Promis
     'abort',
     () => {
       stopChildProcess(child);
-      cleanup(new Error(`Snapshot timed out or aborted after ${timeoutMs} ms`));
+      cleanup(new Error(formatWithStderr(`Snapshot timed out or aborted after ${timeoutMs} ms`)));
     },
     { once: true },
   );
@@ -421,7 +438,9 @@ export async function snapshotStdioServer(options: SnapshotStdioOptions): Promis
   const tape = recorder.finalize(crypto, options.secretKey, options.redactionPolicy, {
     zeroTelemetry: options.zeroTelemetry ?? true,
   });
-  await store.writeTapeAtomic(options.tapePath, tape, new AbortController().signal);
+  if (options.tapePath !== undefined) {
+    await store.writeTapeAtomic(options.tapePath, tape, new AbortController().signal);
+  }
   return tape;
 }
 

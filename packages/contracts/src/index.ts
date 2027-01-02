@@ -29,6 +29,17 @@ export {
   type ReplayStats,
 } from './replay.js';
 export {
+  parseMcpLockfileV1,
+  type AuditFinding,
+  type McpAuditReport,
+  type McpLockCheckReport,
+  type McpLockEntry,
+  type McpLockfileV1,
+  type ServerAuditSummary,
+  type ServerLockCheckResult,
+  type ToolTokenBreakdown,
+} from './lockfile.js';
+export {
   parseMcpTapeV1,
   type CapabilitiesSnapshot,
   type McpPromptDefinition,

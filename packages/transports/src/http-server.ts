@@ -824,3 +824,187 @@ export async function startHttpRecordProxy(
     },
   };
 }
+
+export interface SnapshotHttpOptions {
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly tapePath?: string;
+  readonly secretKey: Uint8Array;
+  readonly timeoutMs?: number;
+  readonly redactionPolicy?: RedactionPolicy;
+  readonly zeroTelemetry?: boolean;
+  readonly crypto?: CryptoPrfPort;
+  readonly clock?: ClockPort;
+  readonly signal?: AbortSignal;
+}
+
+function parseSseJsonRpcResponse(sseBody: string, expectedId: number): JsonRpcMessage | null {
+  let matched: JsonRpcMessage | null = null;
+  let dataLines: string[] = [];
+
+  const flushEvent = (): void => {
+    if (dataLines.length === 0) return;
+    const raw = dataLines.join('\n').trim();
+    dataLines = [];
+    if (raw.length === 0 || raw === '[DONE]') return;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const checked = parseJsonRpcMessage(parsed);
+      if (checked.ok && !('method' in checked.value) && 'id' in checked.value) {
+        if (checked.value.id === expectedId) {
+          matched = checked.value;
+        }
+      }
+    } catch {
+      // Ignore non-JSON SSE keepalives/comments.
+    }
+  };
+
+  for (const line of sseBody.split(/\r?\n/)) {
+    if (line.length === 0) {
+      flushEvent();
+      if (matched !== null) return matched;
+      continue;
+    }
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  }
+  flushEvent();
+  return matched;
+}
+
+/**
+ * Snapshots a remote or local Streamable HTTP MCP endpoint at any pathname,
+ * supporting both JSON and SSE responses, custom auth headers, and `Mcp-Session-Id` propagation.
+ */
+export async function snapshotHttpServer(options: SnapshotHttpOptions): Promise<McpTapeV1> {
+  const endpointUrl = assertHttpUpstreamUrl(options.url);
+  const crypto = options.crypto ?? new NodeCryptoPrf();
+  const clock = options.clock ?? new SystemClock();
+  const store = new AtomicTapeStore();
+  const recorder = new TapeRecorderSession({ transport: 'streamable-http', clock });
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal =
+    options.signal !== undefined ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+
+  let sessionId: string | null = null;
+  let nextId = 1;
+
+  const buildHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    };
+    if (options.headers !== undefined) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        headers[key] = value;
+      }
+    }
+    if (sessionId !== null) {
+      headers['mcp-session-id'] = sessionId;
+    }
+    return headers;
+  };
+
+  const postMessage = async (
+    msg: JsonRpcMessage,
+    expectResponseId?: number,
+  ): Promise<JsonRpcMessage | null> => {
+    const res = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: buildHeaders(),
+      body: JSON.stringify(msg),
+      redirect: 'error',
+      signal: combinedSignal,
+    });
+    const nextSessionId = res.headers.get('mcp-session-id');
+    if (nextSessionId !== null && nextSessionId.length > 0) {
+      sessionId = nextSessionId;
+    }
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      const snippet = errBody.trim().slice(0, 300);
+      throw new Error(
+        `HTTP snapshot request to ${endpointUrl.toString()} failed with status ${res.status}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+      );
+    }
+    if (expectResponseId === undefined || res.status === 202 || res.status === 204) {
+      return null;
+    }
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    const text = await res.text();
+    if (contentType.includes('text/event-stream')) {
+      const parsed = parseSseJsonRpcResponse(text, expectResponseId);
+      if (parsed === null) {
+        throw new Error(
+          `SSE snapshot response from ${endpointUrl.toString()} did not contain JSON-RPC id ${expectResponseId}`,
+        );
+      }
+      return parsed;
+    }
+    const jsonVal: unknown = JSON.parse(text);
+    const checked = parseJsonRpcMessage(jsonVal);
+    if (!checked.ok) {
+      throw new Error(
+        `Invalid JSON-RPC response from ${endpointUrl.toString()}: ${checked.error.message}`,
+      );
+    }
+    return checked.value;
+  };
+
+  const sendRequest = async (method: string, params?: unknown): Promise<JsonRpcMessage> => {
+    const id = nextId;
+    nextId += 1;
+    const msg: JsonRpcMessage =
+      params !== undefined
+        ? { jsonrpc: '2.0', id, method, params }
+        : { jsonrpc: '2.0', id, method };
+    recorder.onClientMessage(msg);
+    const response = await postMessage(msg, id);
+    if (response === null) {
+      throw new Error(`Empty response for HTTP snapshot request "${method}"`);
+    }
+    recorder.onServerMessage(response);
+    return response;
+  };
+
+  await sendRequest('initialize', {
+    protocolVersion: '2025-11-25',
+    capabilities: {},
+    clientInfo: { name: 'reelmcp-snapshot', version: '0.2.0' },
+  });
+
+  const initializedNotif: JsonRpcMessage = {
+    jsonrpc: '2.0',
+    method: 'notifications/initialized',
+  };
+  recorder.onClientMessage(initializedNotif);
+  await postMessage(initializedNotif).catch(() => {
+    // Some HTTP MCP servers do not implement notification acknowledgment cleanly.
+  });
+
+  const fetchPaginated = async (method: string, cursor?: string, page = 0): Promise<void> => {
+    if (page >= 50) return;
+    const res = await sendRequest(method, cursor !== undefined ? { cursor } : {});
+    if ('error' in res || !('result' in res)) return;
+    const resultObj = res.result;
+    if (typeof resultObj !== 'object' || resultObj === null || Array.isArray(resultObj)) return;
+    const nextCursor = (resultObj as Record<string, unknown>)['nextCursor'];
+    if (typeof nextCursor !== 'string' || nextCursor.length === 0) return;
+    await fetchPaginated(method, nextCursor, page + 1);
+  };
+
+  await fetchPaginated('tools/list');
+  await fetchPaginated('resources/list');
+  await fetchPaginated('prompts/list');
+
+  const tape = recorder.finalize(crypto, options.secretKey, options.redactionPolicy, {
+    zeroTelemetry: options.zeroTelemetry ?? true,
+  });
+  if (options.tapePath !== undefined) {
+    await store.writeTapeAtomic(options.tapePath, tape, new AbortController().signal);
+  }
+  return tape;
+}

@@ -196,7 +196,7 @@ function valueKey(value: unknown): string {
   }
 }
 
-function detectPoisoningIndicator(text: string): string | null {
+export function detectPoisoningIndicator(text: string): string | null {
   for (const rule of POISONING_PATTERNS) {
     if (rule.regex.test(text)) return rule.label;
   }
@@ -1252,7 +1252,15 @@ function diffPrompts(
 /**
  * Deterministic, zero-dependency upfront context-window token estimate (~4 UTF-16 chars/token).
  */
-function estimateCapabilitiesTokens(snapshot: CapabilitiesSnapshot): number {
+export function estimateToolTokens(tool: McpToolDefinition): number {
+  const serialized = JSON.stringify(tool) ?? '';
+  return Math.ceil(serialized.length / 4);
+}
+
+/**
+ * Deterministic, zero-dependency upfront context-window token estimate (~4 UTF-16 chars/token).
+ */
+export function estimateCapabilitiesTokens(snapshot: CapabilitiesSnapshot): number {
   // Key ordering does not affect UTF-16 JSON length; native JSON.stringify avoids
   // sorting 1k+ tool schemas twice on every diff (>13x faster than canonicalJson).
   const serialized = JSON.stringify(snapshot) ?? '';

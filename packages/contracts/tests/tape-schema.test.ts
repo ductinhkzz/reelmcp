@@ -4,6 +4,7 @@ import {
   asSha256Hex,
   parseChaosConfig,
   parseJsonRpcMessage,
+  parseMcpLockfileV1,
   parseMcpTapeV1,
   type McpTapeV1,
 } from '../src/index.js';
@@ -211,5 +212,92 @@ describe('contracts', () => {
       },
     };
     expect(parseMcpTapeV1(staticMode).ok).toBe(true);
+  });
+
+  it('preserves valid WebMCP annotations.effectHint and rejects invalid values in tapes and lockfiles', () => {
+    const baseTape = buildValidTape();
+    const withValidEffect = (effectHint: 'none' | 'modifies' | 'consequential' | 'unknown') => ({
+      ...baseTape,
+      session: {
+        ...baseTape.session,
+        capabilitiesSnapshot: {
+          ...baseTape.session.capabilitiesSnapshot,
+          tools: [
+            {
+              ...baseTape.session.capabilitiesSnapshot.tools[0]!,
+              annotations: { effectHint },
+            },
+          ],
+        },
+      },
+    });
+
+    for (const hint of ['none', 'modifies', 'consequential', 'unknown'] as const) {
+      const tapeRes = parseMcpTapeV1(withValidEffect(hint));
+      expect(tapeRes.ok).toBe(true);
+      if (tapeRes.ok) {
+        expect(tapeRes.value.session.capabilitiesSnapshot.tools[0]?.annotations?.effectHint).toBe(
+          hint,
+        );
+      }
+
+      const lockRes = parseMcpLockfileV1({
+        lockfileVersion: '1.0',
+        servers: {
+          demo: {
+            name: 'demo',
+            transport: 'stdio',
+            serverInfo: { name: 'demo', version: '1.0.0' },
+            capabilityDigest: VALID_DIGEST,
+            estimatedTokens: 42,
+            toolCount: 1,
+            resourceCount: 0,
+            promptCount: 0,
+            capabilitiesSnapshot: withValidEffect(hint).session.capabilitiesSnapshot,
+          },
+        },
+      });
+      expect(lockRes.ok).toBe(true);
+      if (lockRes.ok) {
+        expect(
+          lockRes.value.servers['demo']?.capabilitiesSnapshot.tools[0]?.annotations?.effectHint,
+        ).toBe(hint);
+      }
+    }
+
+    const badTape = {
+      ...baseTape,
+      session: {
+        ...baseTape.session,
+        capabilitiesSnapshot: {
+          ...baseTape.session.capabilitiesSnapshot,
+          tools: [
+            {
+              ...baseTape.session.capabilitiesSnapshot.tools[0]!,
+              annotations: { effectHint: 'invalid-effect' },
+            },
+          ],
+        },
+      },
+    };
+    expect(parseMcpTapeV1(badTape).ok).toBe(false);
+
+    const badLock = parseMcpLockfileV1({
+      lockfileVersion: '1.0',
+      servers: {
+        demo: {
+          name: 'demo',
+          transport: 'stdio',
+          serverInfo: { name: 'demo', version: '1.0.0' },
+          capabilityDigest: VALID_DIGEST,
+          estimatedTokens: 42,
+          toolCount: 1,
+          resourceCount: 0,
+          promptCount: 0,
+          capabilitiesSnapshot: badTape.session.capabilitiesSnapshot,
+        },
+      },
+    });
+    expect(badLock.ok).toBe(false);
   });
 });

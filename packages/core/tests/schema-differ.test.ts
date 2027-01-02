@@ -256,4 +256,223 @@ describe('schema-differ', () => {
     expect(injectedMd).toContain('\\[link\\]');
     expect(injectedMd).not.toContain('line1\n');
   });
+
+  it('enforces per-tool token delta and absolute budgets even when net delta is <= 0', () => {
+    const base: CapabilitiesSnapshot = {
+      tools: [
+        {
+          name: 'removed_heavy',
+          description: 'd'.repeat(1200),
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'growing_tool',
+          description: 'short',
+          inputSchema: { type: 'object' },
+        },
+      ],
+      resources: [],
+      prompts: [],
+    };
+    const cand: CapabilitiesSnapshot = {
+      tools: [
+        {
+          name: 'growing_tool',
+          description: 'g'.repeat(800),
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'added_huge',
+          description: 'h'.repeat(900),
+          inputSchema: { type: 'object' },
+        },
+      ],
+      resources: [],
+      prompts: [],
+    };
+
+    const deltaOnly = diffCapabilities(base, cand, { maxTokenDelta: 500, maxToolTokenDelta: 100 });
+    expect((deltaOnly.tokenBudget?.deltaTokens ?? 0) <= 500).toBe(true);
+    expect(deltaOnly.tokenBudget?.exceeded).toBe(false);
+    expect(deltaOnly.hasBreaking).toBe(true);
+    expect(
+      deltaOnly.changes.some(
+        (c) =>
+          c.severity === 'breaking' &&
+          c.code === 'TOOL_TOKEN_DELTA_EXCEEDED' &&
+          c.itemName === 'growing_tool',
+      ),
+    ).toBe(true);
+
+    const capReport = diffCapabilities(base, cand, { maxToolTokens: 150 });
+    expect(capReport.hasBreaking).toBe(true);
+    const cappedItems = new Set(
+      capReport.changes
+        .filter((c) => c.severity === 'breaking' && c.code === 'TOOL_TOKEN_BUDGET_EXCEEDED')
+        .map((c) => c.itemName),
+    );
+    expect(cappedItems.has('growing_tool')).toBe(true);
+    expect(cappedItems.has('added_huge')).toBe(true);
+  });
+
+  it('tracks WebMCP effectHint migrations, escalations, reductions, idempotentHint, and openWorldHint', () => {
+    const base: CapabilitiesSnapshot = {
+      tools: [
+        {
+          name: 'migrate_ok',
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'migrate_bad',
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_none_to_modifies',
+          annotations: { effectHint: 'none' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_none_to_removed',
+          annotations: { effectHint: 'none' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_modifies_to_conseq',
+          annotations: { effectHint: 'modifies' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_unset_to_conseq',
+          annotations: {},
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'reduce_conseq_to_modifies',
+          annotations: { effectHint: 'consequential' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'reduce_unset_to_none',
+          annotations: {},
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'idemp_false',
+          annotations: { idempotentHint: true },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'idemp_removed',
+          annotations: { idempotentHint: true },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'openworld_true',
+          annotations: { openWorldHint: false },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'openworld_removed',
+          annotations: { openWorldHint: false },
+          inputSchema: { type: 'object' },
+        },
+      ],
+      resources: [],
+      prompts: [],
+    };
+
+    const cand: CapabilitiesSnapshot = {
+      tools: [
+        {
+          name: 'migrate_ok',
+          annotations: { effectHint: 'none' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'migrate_bad',
+          annotations: { effectHint: 'modifies' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_none_to_modifies',
+          annotations: { effectHint: 'modifies' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_none_to_removed',
+          annotations: {},
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_modifies_to_conseq',
+          annotations: { effectHint: 'consequential' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'escalate_unset_to_conseq',
+          annotations: { effectHint: 'consequential' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'reduce_conseq_to_modifies',
+          annotations: { effectHint: 'modifies' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'reduce_unset_to_none',
+          annotations: { effectHint: 'none' },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'idemp_false',
+          annotations: { idempotentHint: false },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'idemp_removed',
+          annotations: {},
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'openworld_true',
+          annotations: { openWorldHint: true },
+          inputSchema: { type: 'object' },
+        },
+        {
+          name: 'openworld_removed',
+          annotations: {},
+          inputSchema: { type: 'object' },
+        },
+      ],
+      resources: [],
+      prompts: [],
+    };
+
+    const report = diffCapabilities(base, cand);
+    const keySet = new Set(report.changes.map((c) => `${c.itemName}:${c.severity}:${c.code}`));
+
+    expect(keySet.has('migrate_ok:info:TOOL_ANNOTATION_MIGRATED')).toBe(true);
+    expect(keySet.has('migrate_ok:breaking:TOOL_READONLY_DOWNGRADED')).toBe(false);
+    expect(keySet.has('migrate_ok:non-breaking:TOOL_EFFECT_HINT_REDUCED')).toBe(false);
+
+    expect(keySet.has('migrate_bad:breaking:TOOL_READONLY_DOWNGRADED')).toBe(true);
+    expect(keySet.has('escalate_none_to_modifies:breaking:TOOL_EFFECT_HINT_ESCALATED')).toBe(true);
+    expect(keySet.has('escalate_none_to_removed:breaking:TOOL_EFFECT_HINT_ESCALATED')).toBe(true);
+    expect(keySet.has('escalate_modifies_to_conseq:breaking:TOOL_EFFECT_HINT_ESCALATED')).toBe(
+      true,
+    );
+    expect(keySet.has('escalate_unset_to_conseq:breaking:TOOL_EFFECT_HINT_ESCALATED')).toBe(true);
+
+    expect(keySet.has('reduce_conseq_to_modifies:non-breaking:TOOL_EFFECT_HINT_REDUCED')).toBe(
+      true,
+    );
+    expect(keySet.has('reduce_unset_to_none:non-breaking:TOOL_EFFECT_HINT_REDUCED')).toBe(true);
+
+    expect(keySet.has('idemp_false:breaking:TOOL_IDEMPOTENCY_DOWNGRADED')).toBe(true);
+    expect(keySet.has('idemp_removed:breaking:TOOL_IDEMPOTENCY_DOWNGRADED')).toBe(true);
+    expect(keySet.has('openworld_true:breaking:TOOL_OPEN_WORLD_ESCALATED')).toBe(true);
+    expect(keySet.has('openworld_removed:breaking:TOOL_OPEN_WORLD_ESCALATED')).toBe(true);
+  });
 });

@@ -18,9 +18,20 @@ type Polarity = 'input' | 'output';
 export interface DiffOptions {
   /** Maximum allowed net upfront context-window token increase (`candidateTokens - baseTokens`). */
   readonly maxTokenDelta?: number;
+  /** Maximum allowed upfront context-window token increase for any individual tool. */
+  readonly maxToolTokenDelta?: number;
+  /** Maximum allowed upfront context-window tokens for any individual tool. */
+  readonly maxToolTokens?: number;
   /** When true, ANY tool/resource/prompt description mutation is flagged as `breaking`. */
   readonly strictDescriptions?: boolean;
 }
+
+const EFFECT_HINT_RISK: Readonly<Record<string, number>> = {
+  none: 0,
+  modifies: 1,
+  unknown: 2,
+  consequential: 3,
+};
 
 interface CompareTask {
   readonly baseVal: SchemaValue;
@@ -1016,8 +1027,25 @@ function diffToolPair(
 ): void {
   checkDescriptionMutation(changes, 'tool', base.name, base.description, cand.description, options);
 
-  // Removing readOnlyHint: true defaults back to false in MCP clients!
-  if (base.annotations?.readOnlyHint === true && cand.annotations?.readOnlyHint !== true) {
+  // Allow clean WebMCP migrations (`readOnlyHint: true` -> `annotations.effectHint: "none"`).
+  const isReadOnlyToEffectHintMigration =
+    base.annotations?.readOnlyHint === true &&
+    cand.annotations?.readOnlyHint === undefined &&
+    cand.annotations?.effectHint === 'none';
+
+  if (isReadOnlyToEffectHintMigration) {
+    changes.push({
+      severity: 'info',
+      surface: 'tool',
+      itemName: base.name,
+      path: 'annotations.effectHint',
+      code: 'TOOL_ANNOTATION_MIGRATED',
+      message: `Tool "${base.name}" migrated readOnlyHint: true to annotations.effectHint: "none"`,
+      before: { readOnlyHint: true },
+      after: { effectHint: 'none' },
+    });
+  } else if (base.annotations?.readOnlyHint === true && cand.annotations?.readOnlyHint !== true) {
+    // Removing readOnlyHint: true defaults back to false in MCP clients!
     changes.push({
       severity: 'breaking',
       surface: 'tool',
@@ -1043,6 +1071,104 @@ function diffToolPair(
       before: base.annotations?.destructiveHint ?? false,
       after: true,
     });
+  }
+  if (base.annotations?.idempotentHint === true && cand.annotations?.idempotentHint !== true) {
+    changes.push({
+      severity: 'breaking',
+      surface: 'tool',
+      itemName: base.name,
+      path: 'annotations.idempotentHint',
+      code: 'TOOL_IDEMPOTENCY_DOWNGRADED',
+      message:
+        cand.annotations?.idempotentHint === false
+          ? `Tool "${base.name}" changed idempotentHint from true to false`
+          : `Tool "${base.name}" removed idempotentHint: true (defaults to non-idempotent)`,
+      before: true,
+      after: cand.annotations?.idempotentHint ?? false,
+    });
+  }
+  if (base.annotations?.openWorldHint === false && cand.annotations?.openWorldHint !== false) {
+    changes.push({
+      severity: 'breaking',
+      surface: 'tool',
+      itemName: base.name,
+      path: 'annotations.openWorldHint',
+      code: 'TOOL_OPEN_WORLD_ESCALATED',
+      message:
+        cand.annotations?.openWorldHint === true
+          ? `Tool "${base.name}" changed openWorldHint from false to true`
+          : `Tool "${base.name}" removed openWorldHint: false (defaults to open-world)`,
+      before: false,
+      after: cand.annotations?.openWorldHint ?? true,
+    });
+  }
+  if (
+    !isReadOnlyToEffectHintMigration &&
+    (base.annotations?.effectHint !== undefined || cand.annotations?.effectHint !== undefined)
+  ) {
+    const baseEffect = base.annotations?.effectHint ?? 'unknown';
+    const candEffect = cand.annotations?.effectHint ?? 'unknown';
+    if (baseEffect !== candEffect) {
+      const baseRank = EFFECT_HINT_RISK[baseEffect] ?? 2;
+      const candRank = EFFECT_HINT_RISK[candEffect] ?? 2;
+      if (candRank > baseRank) {
+        changes.push({
+          severity: 'breaking',
+          surface: 'tool',
+          itemName: base.name,
+          path: 'annotations.effectHint',
+          code: 'TOOL_EFFECT_HINT_ESCALATED',
+          message: `Tool "${base.name}" escalated annotations.effectHint from "${baseEffect}" to "${candEffect}"`,
+          before: baseEffect,
+          after: candEffect,
+        });
+      } else if (candRank < baseRank) {
+        changes.push({
+          severity: 'non-breaking',
+          surface: 'tool',
+          itemName: base.name,
+          path: 'annotations.effectHint',
+          code: 'TOOL_EFFECT_HINT_REDUCED',
+          message: `Tool "${base.name}" reduced annotations.effectHint from "${baseEffect}" to "${candEffect}"`,
+          before: baseEffect,
+          after: candEffect,
+        });
+      }
+    }
+  }
+
+  if (options.maxToolTokenDelta !== undefined || options.maxToolTokens !== undefined) {
+    const candToolTokens = estimateToolTokens(cand);
+    let baseToolTokens: number | undefined;
+    if (options.maxToolTokenDelta !== undefined) {
+      baseToolTokens = estimateToolTokens(base);
+      const toolDelta = candToolTokens - baseToolTokens;
+      if (toolDelta > options.maxToolTokenDelta) {
+        changes.push({
+          severity: 'breaking',
+          surface: 'tool',
+          itemName: base.name,
+          path: 'tokenBudget',
+          code: 'TOOL_TOKEN_DELTA_EXCEEDED',
+          message: `Tool "${base.name}" upfront tokens increased by +${toolDelta} (${baseToolTokens} → ${candToolTokens}), exceeding per-tool delta budget +${options.maxToolTokenDelta}`,
+          before: baseToolTokens,
+          after: candToolTokens,
+        });
+      }
+    }
+    if (options.maxToolTokens !== undefined && candToolTokens > options.maxToolTokens) {
+      const resolvedBaseTokens = baseToolTokens ?? estimateToolTokens(base);
+      changes.push({
+        severity: 'breaking',
+        surface: 'tool',
+        itemName: base.name,
+        path: 'tokenBudget',
+        code: 'TOOL_TOKEN_BUDGET_EXCEEDED',
+        message: `Tool "${base.name}" upfront tokens (${candToolTokens}) exceed per-tool budget (${options.maxToolTokens})`,
+        before: resolvedBaseTokens,
+        after: candToolTokens,
+      });
+    }
   }
 
   compareSchemasIterative(
@@ -1313,6 +1439,20 @@ export function diffCapabilities(
             code: 'TOOL_DESCRIPTION_POISONING',
             message: `Suspicious prompt-injection / rug-pull pattern (${indicator}) in added tool "${name}"`,
             after: added.description,
+          });
+        }
+      }
+      if (options.maxToolTokens !== undefined && added !== undefined) {
+        const addedTokens = estimateToolTokens(added);
+        if (addedTokens > options.maxToolTokens) {
+          changes.push({
+            severity: 'breaking',
+            surface: 'tool',
+            itemName: name,
+            path: 'tokenBudget',
+            code: 'TOOL_TOKEN_BUDGET_EXCEEDED',
+            message: `Added tool "${name}" upfront tokens (${addedTokens}) exceed per-tool budget (${options.maxToolTokens})`,
+            after: addedTokens,
           });
         }
       }

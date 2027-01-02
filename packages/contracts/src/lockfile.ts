@@ -34,6 +34,7 @@ type AuditFindingKind =
   | 'tool-shadowing'
   | 'missing-annotations'
   | 'token-budget-exceeded'
+  | 'tool-token-budget-exceeded'
   | 'server-error';
 
 export interface AuditFinding {
@@ -50,6 +51,7 @@ export interface ToolTokenBreakdown {
   readonly estimatedTokens: number;
   readonly hasReadOnlyHint: boolean;
   readonly hasDestructiveHint: boolean;
+  readonly effectHint?: 'none' | 'modifies' | 'consequential' | 'unknown' | undefined;
 }
 
 export interface ServerAuditSummary {
@@ -71,6 +73,7 @@ export interface McpAuditReport {
   readonly passed: boolean;
   readonly totalEstimatedTokens: number;
   readonly maxTotalTokens?: number | undefined;
+  readonly maxToolTokens?: number | undefined;
   readonly servers: readonly ServerAuditSummary[];
   readonly topTools: readonly ToolTokenBreakdown[];
   readonly findings: readonly AuditFinding[];
@@ -110,6 +113,7 @@ function getMcpLockfileV1Schema(): z.ZodType<McpLockfileV1> {
       destructiveHint: z.boolean().optional(),
       idempotentHint: z.boolean().optional(),
       openWorldHint: z.boolean().optional(),
+      effectHint: z.enum(['none', 'modifies', 'consequential', 'unknown']).optional(),
     });
 
     const toolSchema = z.object({

@@ -6,6 +6,7 @@ import {
   buildMcpLockfile,
   checkMcpLockfile,
   formatAuditMarkdown,
+  formatAuditText,
   formatLockCheckMarkdown,
   type CryptoPrfPort,
 } from '../src/index.js';
@@ -150,5 +151,61 @@ describe('auditCapabilities & lockfile checks', () => {
     expect(drifted.servers.find((s) => s.name === 'payments')?.status).toBe('breaking');
     expect(drifted.servers.find((s) => s.name === 'analytics')?.status).toBe('missing');
     expect(formatLockCheckMarkdown(drifted)).toContain('FAIL');
+  });
+
+  it('enforces maxToolTokens per tool and treats effectHint as annotated', () => {
+    const report = auditCapabilities(
+      [
+        {
+          ok: true,
+          name: 'web-srv',
+          transport: 'stdio',
+          serverInfo: { name: 'web-srv', version: '1.0.0' },
+          capabilitiesSnapshot: {
+            tools: [
+              {
+                name: 'light_effect_tool',
+                description: 'Read state via WebMCP annotation',
+                annotations: { effectHint: 'none' },
+                inputSchema: { type: 'object' },
+              },
+              {
+                name: 'bloated_tool',
+                description: 'z'.repeat(1000),
+                annotations: { effectHint: 'modifies' },
+                inputSchema: { type: 'object' },
+              },
+            ],
+            resources: [],
+            prompts: [],
+          },
+        },
+      ],
+      { maxTotalTokens: 10_000, maxToolTokens: 120 },
+    );
+
+    expect(report.passed).toBe(false);
+    expect(report.maxToolTokens).toBe(120);
+    expect(report.findings.some((f) => f.kind === 'missing-annotations')).toBe(false);
+    expect(
+      report.findings.some(
+        (f) => f.kind === 'tool-token-budget-exceeded' && f.tool === 'bloated_tool',
+      ),
+    ).toBe(true);
+    expect(
+      report.findings.some(
+        (f) => f.kind === 'tool-token-budget-exceeded' && f.tool === 'light_effect_tool',
+      ),
+    ).toBe(false);
+
+    const text = formatAuditText(report);
+    expect(text).toContain('per-tool max 120');
+    expect(text).toContain('[annotated]');
+    expect(text).not.toContain('[no-hints]');
+
+    const md = formatAuditMarkdown(report);
+    expect(md).toContain('**Per-Tool Token Budget:** `120`');
+    expect(md).toContain('| yes |');
+    expect(md).not.toContain('| missing |');
   });
 });

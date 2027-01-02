@@ -24,6 +24,7 @@ export async function runAuditCommand(
       header: { type: 'string', multiple: true },
       'header-env': { type: 'string', multiple: true },
       'max-tokens': { type: 'string' },
+      'max-tool-tokens': { type: 'string' },
       format: { type: 'string', default: 'text' },
       json: { type: 'boolean', default: false },
       'timeout-ms': { type: 'string', default: '15000' },
@@ -38,12 +39,26 @@ export async function runAuditCommand(
 
   let maxTotalTokens: number | undefined;
   if (parsed.values['max-tokens'] !== undefined) {
-    const val = Number(parsed.values['max-tokens']);
-    if (!Number.isInteger(val) || val < 0) {
+    const raw = parsed.values['max-tokens'].trim();
+    const val = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(val)) {
       io.stderr.write(`Invalid --max-tokens value: ${String(parsed.values['max-tokens'])}\n`);
       return 1;
     }
     maxTotalTokens = val;
+  }
+
+  let maxToolTokens: number | undefined;
+  if (parsed.values['max-tool-tokens'] !== undefined) {
+    const raw = parsed.values['max-tool-tokens'].trim();
+    const val = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(val)) {
+      io.stderr.write(
+        `Invalid --max-tool-tokens value: ${String(parsed.values['max-tool-tokens'])}\n`,
+      );
+      return 1;
+    }
+    maxToolTokens = val;
   }
 
   const timeoutMs = Number(parsed.values['timeout-ms'] ?? '15000');
@@ -75,6 +90,7 @@ export async function runAuditCommand(
   const report = auditCapabilities(snapshots, {
     crypto: new NodeCryptoPrf(),
     ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+    ...(maxToolTokens !== undefined ? { maxToolTokens } : {}),
   });
 
   if (format === 'json') {

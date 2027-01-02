@@ -139,6 +139,44 @@ describe('reelmcp lockfile, audit, check, and demo CLI', () => {
         await runCli(['check', '--lock', lockPath, '--config', configPath], checkFail.io),
       ).toBe(3);
       expect(checkFail.stdout).toContain('BREAKING');
+
+      description = 'd'.repeat(600);
+      const auditCapFail = makeIo();
+      expect(
+        await runCli(
+          ['audit', '--config', configPath, '--max-tokens', '5000', '--max-tool-tokens', '100'],
+          auditCapFail.io,
+        ),
+      ).toBe(3);
+      expect(auditCapFail.stdout).toContain('tool-token-budget-exceeded');
+
+      const checkToolDeltaFail = makeIo();
+      expect(
+        await runCli(
+          [
+            'check',
+            '--lock',
+            lockPath,
+            '--config',
+            configPath,
+            '--max-token-delta',
+            '1000',
+            '--max-tool-token-delta',
+            '50',
+          ],
+          checkToolDeltaFail.io,
+        ),
+      ).toBe(3);
+      expect(checkToolDeltaFail.stdout).toContain('BREAKING');
+
+      const checkToolCapFail = makeIo();
+      expect(
+        await runCli(
+          ['check', '--lock', lockPath, '--config', configPath, '--max-tool-tokens', '100'],
+          checkToolCapFail.io,
+        ),
+      ).toBe(3);
+      expect(checkToolCapFail.stdout).toContain('BREAKING');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

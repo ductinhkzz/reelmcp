@@ -12,12 +12,15 @@ const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const NUMERIC_SEQ_KEY_PATTERN = /^\d+$/;
 
+type McpEffectHint = 'none' | 'modifies' | 'consequential' | 'unknown';
+
 interface McpToolAnnotations {
   readonly title?: string | undefined;
   readonly readOnlyHint?: boolean | undefined;
   readonly destructiveHint?: boolean | undefined;
   readonly idempotentHint?: boolean | undefined;
   readonly openWorldHint?: boolean | undefined;
+  readonly effectHint?: McpEffectHint | undefined;
 }
 
 export interface McpToolDefinition {
@@ -143,6 +146,7 @@ function getMcpTapeV1Schema(): z.ZodType<McpTapeV1> {
       destructiveHint: z.boolean().optional(),
       idempotentHint: z.boolean().optional(),
       openWorldHint: z.boolean().optional(),
+      effectHint: z.enum(['none', 'modifies', 'consequential', 'unknown']).optional(),
     });
 
     const toolDefinitionSchema = z.object({

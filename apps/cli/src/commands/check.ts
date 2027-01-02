@@ -29,6 +29,8 @@ export async function runCheckCommand(
       header: { type: 'string', multiple: true },
       'header-env': { type: 'string', multiple: true },
       'max-token-delta': { type: 'string' },
+      'max-tool-token-delta': { type: 'string' },
+      'max-tool-tokens': { type: 'string' },
       'strict-descriptions': { type: 'boolean', default: false },
       format: { type: 'string', default: 'text' },
       json: { type: 'boolean', default: false },
@@ -42,17 +44,39 @@ export async function runCheckCommand(
     return 1;
   }
 
-  let maxTokenDelta: number | undefined;
-  if (parsed.values['max-token-delta'] !== undefined) {
-    const val = Number(parsed.values['max-token-delta']);
-    if (!Number.isInteger(val) || val < 0) {
-      io.stderr.write(
-        `Invalid --max-token-delta value: ${String(parsed.values['max-token-delta'])}\n`,
-      );
-      return 1;
+  const parseNonNegativeIntFlag = (
+    flagName: string,
+    raw: string | undefined,
+  ): { readonly ok: true; readonly value: number | undefined } | { readonly ok: false } => {
+    if (raw === undefined) return { ok: true, value: undefined };
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      io.stderr.write(`Invalid ${flagName} value: ${raw}\n`);
+      return { ok: false };
     }
-    maxTokenDelta = val;
-  }
+    const val = Number(trimmed);
+    if (!Number.isSafeInteger(val)) {
+      io.stderr.write(`Invalid ${flagName} value: ${raw}\n`);
+      return { ok: false };
+    }
+    return { ok: true, value: val };
+  };
+
+  const maxTokenDeltaParsed = parseNonNegativeIntFlag(
+    '--max-token-delta',
+    parsed.values['max-token-delta'],
+  );
+  if (!maxTokenDeltaParsed.ok) return 1;
+  const maxToolTokenDeltaParsed = parseNonNegativeIntFlag(
+    '--max-tool-token-delta',
+    parsed.values['max-tool-token-delta'],
+  );
+  if (!maxToolTokenDeltaParsed.ok) return 1;
+  const maxToolTokensParsed = parseNonNegativeIntFlag(
+    '--max-tool-tokens',
+    parsed.values['max-tool-tokens'],
+  );
+  if (!maxToolTokensParsed.ok) return 1;
 
   const timeoutMs = Number(parsed.values['timeout-ms'] ?? '15000');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 120_000) {
@@ -82,7 +106,15 @@ export async function runCheckCommand(
 
   const liveSnapshots = await snapshotTargetsInMemory(targets, timeoutMs, signal);
   const report = checkMcpLockfile(lockfile, liveSnapshots, new NodeCryptoPrf(), {
-    ...(maxTokenDelta !== undefined ? { maxTokenDelta } : {}),
+    ...(maxTokenDeltaParsed.value !== undefined
+      ? { maxTokenDelta: maxTokenDeltaParsed.value }
+      : {}),
+    ...(maxToolTokenDeltaParsed.value !== undefined
+      ? { maxToolTokenDelta: maxToolTokenDeltaParsed.value }
+      : {}),
+    ...(maxToolTokensParsed.value !== undefined
+      ? { maxToolTokens: maxToolTokensParsed.value }
+      : {}),
     strictDescriptions: parsed.values['strict-descriptions'] === true,
   });
 

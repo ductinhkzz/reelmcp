@@ -36,7 +36,11 @@ async function runCaptured(args: readonly string[]) {
   return { code, out: Buffer.concat(chunks).toString('utf8') };
 }
 
-function buildTape(required: readonly string[], extraOptional: boolean): McpTapeV1 {
+function buildTape(
+  required: readonly string[],
+  extraOptional: boolean,
+  description = 'search',
+): McpTapeV1 {
   const crypto = new NodeCryptoPrf();
   const properties: Record<string, unknown> = {
     query: { type: 'string' },
@@ -50,6 +54,7 @@ function buildTape(required: readonly string[], extraOptional: boolean): McpTape
       tools: [
         {
           name: 'search',
+          description,
           inputSchema: { type: 'object', required: [...required], properties },
         },
       ],
@@ -108,6 +113,52 @@ describe('CLI diff & action.yml security', () => {
     ]);
     expect(breakMd.code).toBe(0);
     expect(breakMd.out).toContain('BREAKING');
+
+    const bloatedPath = join(dir, 'bloated.json');
+    await store.writeTapeAtomic(
+      bloatedPath,
+      buildTape(['query'], false, 'b'.repeat(800)),
+      ac.signal,
+    );
+
+    const toolDeltaPass = await runCaptured([
+      'diff',
+      '--base',
+      basePath,
+      '--candidate',
+      bloatedPath,
+      '--max-tool-token-delta',
+      '500',
+    ]);
+    expect(toolDeltaPass.code).toBe(0);
+
+    const toolDeltaFail = await runCaptured([
+      'diff',
+      '--base',
+      basePath,
+      '--candidate',
+      bloatedPath,
+      '--max-tool-token-delta',
+      '50',
+      '--format',
+      'json',
+    ]);
+    expect(toolDeltaFail.code).toBe(3);
+    expect(toolDeltaFail.out).toContain('TOOL_TOKEN_DELTA_EXCEEDED');
+
+    const toolCapFail = await runCaptured([
+      'diff',
+      '--base',
+      basePath,
+      '--candidate',
+      bloatedPath,
+      '--max-tool-tokens',
+      '100',
+      '--format',
+      'json',
+    ]);
+    expect(toolCapFail.code).toBe(3);
+    expect(toolCapFail.out).toContain('TOOL_TOKEN_BUDGET_EXCEEDED');
   });
 
   it('enforces injection-safe composite GitHub Action manifest invariants and executes cleanly', async () => {
@@ -141,10 +192,15 @@ if (args.includes('verify')) {
   process.exit(hasLeadingDash ? 2 : 0);
 }
 if (args.includes('diff')) {
+  const hasPerToolFlags =
+    args.includes('--max-tool-token-delta') &&
+    args.includes('150') &&
+    args.includes('--max-tool-tokens') &&
+    args.includes('900');
   if (args.includes('markdown')) {
     console.log('### MCP Schema Diff: **PASS**');
   } else {
-    console.log(JSON.stringify({ hasBreaking: false, breakingCount: 0 }));
+    console.log(JSON.stringify({ hasBreaking: !hasPerToolFlags, breakingCount: hasPerToolFlags ? 0 : 1 }));
   }
   process.exit(0);
 }
@@ -168,6 +224,8 @@ if (args.includes('diff')) {
         INPUT_COMMAND: 'verify-and-diff',
         INPUT_TAPE: join(dir, 't.json'),
         INPUT_BASE_TAPE: join(dir, 'b.json'),
+        INPUT_MAX_TOOL_TOKEN_DELTA: '150',
+        INPUT_MAX_TOOL_TOKENS: '900',
         INPUT_CANARIES: 'safe-canary',
         GITHUB_OUTPUT: ghOut,
         GITHUB_STEP_SUMMARY: ghSum,
@@ -176,6 +234,34 @@ if (args.includes('diff')) {
     });
     expect(okRun.status).toBe(0);
     expect(readFileSync(ghSum, 'utf8')).toContain('PASS');
+
+    const badToolDelta = spawnSync(process.execPath, ['--input-type=module', '-e', inlineCode], {
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
+        INPUT_VERSION: '0.1.0',
+        INPUT_COMMAND: 'diff',
+        INPUT_TAPE: join(dir, 't.json'),
+        INPUT_BASE_TAPE: join(dir, 'b.json'),
+        INPUT_MAX_TOOL_TOKEN_DELTA: '100;id',
+      },
+      encoding: 'utf8',
+    });
+    expect(badToolDelta.status).not.toBe(0);
+
+    const badToolCap = spawnSync(process.execPath, ['--input-type=module', '-e', inlineCode], {
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
+        INPUT_VERSION: '0.1.0',
+        INPUT_COMMAND: 'diff',
+        INPUT_TAPE: join(dir, 't.json'),
+        INPUT_BASE_TAPE: join(dir, 'b.json'),
+        INPUT_MAX_TOOL_TOKENS: '900;id',
+      },
+      encoding: 'utf8',
+    });
+    expect(badToolCap.status).not.toBe(0);
 
     const dashRun = spawnSync(process.execPath, ['--input-type=module', '-e', inlineCode], {
       env: {

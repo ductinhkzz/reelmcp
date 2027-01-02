@@ -37,6 +37,7 @@ export type AuditServerInput =
 
 export interface AuditOptions {
   readonly maxTotalTokens?: number;
+  readonly maxToolTokens?: number;
   readonly crypto?: CryptoPrfPort;
 }
 
@@ -61,8 +62,8 @@ function computeCapabilitiesDigest(
  * - Ranks tools by upfront context-window token cost
  * - Detects cross-server tool-name shadowing collisions
  * - Scans tool/resource/prompt descriptions for rug-pull / prompt-injection patterns
- * - Flags missing `readOnlyHint`/`destructiveHint` safety annotations
- * - Checks optional total context token budget
+ * - Flags missing `readOnlyHint`/`destructiveHint`/`effectHint` safety annotations
+ * - Checks optional total and per-tool context token budgets
  */
 export function auditCapabilities(
   inputs: readonly AuditServerInput[],
@@ -115,13 +116,26 @@ export function auditCapabilities(
     for (const tool of snap.tools) {
       const hasReadOnlyHint = tool.annotations?.readOnlyHint !== undefined;
       const hasDestructiveHint = tool.annotations?.destructiveHint !== undefined;
+      const effectHint = tool.annotations?.effectHint;
+      const toolTokens = estimateToolTokens(tool);
       topTools.push({
         server: input.name,
         tool: tool.name,
-        estimatedTokens: estimateToolTokens(tool),
+        estimatedTokens: toolTokens,
         hasReadOnlyHint,
         hasDestructiveHint,
+        ...(effectHint !== undefined ? { effectHint } : {}),
       });
+
+      if (options.maxToolTokens !== undefined && toolTokens > options.maxToolTokens) {
+        findings.push({
+          severity: 'high',
+          kind: 'tool-token-budget-exceeded',
+          server: input.name,
+          tool: tool.name,
+          message: `Tool "${tool.name}" upfront context tokens (${toolTokens}) exceed per-tool budget (${options.maxToolTokens})`,
+        });
+      }
 
       let owners = toolOwners.get(tool.name);
       if (owners === undefined) {
@@ -142,13 +156,13 @@ export function auditCapabilities(
           });
         }
       }
-      if (!hasReadOnlyHint && !hasDestructiveHint) {
+      if (!hasReadOnlyHint && !hasDestructiveHint && effectHint === undefined) {
         findings.push({
           severity: 'low',
           kind: 'missing-annotations',
           server: input.name,
           tool: tool.name,
-          message: 'Tool is missing readOnlyHint/destructiveHint annotations',
+          message: 'Tool is missing readOnlyHint/destructiveHint/effectHint annotations',
         });
       }
     }
@@ -227,6 +241,7 @@ export function auditCapabilities(
     passed: !hasHigh,
     totalEstimatedTokens,
     ...(options.maxTotalTokens !== undefined ? { maxTotalTokens: options.maxTotalTokens } : {}),
+    ...(options.maxToolTokens !== undefined ? { maxToolTokens: options.maxToolTokens } : {}),
     servers,
     topTools,
     findings,
@@ -384,8 +399,14 @@ export function checkMcpLockfile(
 
 export function formatAuditText(report: McpAuditReport): string {
   const status = report.passed ? 'PASS' : 'FAIL';
-  const budgetNote =
-    report.maxTotalTokens !== undefined ? ` / budget ${report.maxTotalTokens}` : '';
+  const budgetParts: string[] = [];
+  if (report.maxTotalTokens !== undefined) {
+    budgetParts.push(`budget ${report.maxTotalTokens}`);
+  }
+  if (report.maxToolTokens !== undefined) {
+    budgetParts.push(`per-tool max ${report.maxToolTokens}`);
+  }
+  const budgetNote = budgetParts.length > 0 ? ` / ${budgetParts.join(', ')}` : '';
   const lines: string[] = [
     `ReelMCP Audit — ${status} (${report.totalEstimatedTokens} est. upfront tokens${budgetNote})`,
     '────────────────────────────────────────────────────────────────────────',
@@ -405,7 +426,10 @@ export function formatAuditText(report: McpAuditReport): string {
   if (report.topTools.length > 0) {
     lines.push('', 'Top Context-Heavy Tools:');
     for (const t of report.topTools.slice(0, 15)) {
-      const hintTag = t.hasReadOnlyHint || t.hasDestructiveHint ? 'annotated' : 'no-hints';
+      const hintTag =
+        t.hasReadOnlyHint || t.hasDestructiveHint || t.effectHint !== undefined
+          ? 'annotated'
+          : 'no-hints';
       lines.push(`  - ${t.server}.${t.tool}: ${t.estimatedTokens} tokens [${hintTag}]`);
     }
   }
@@ -429,6 +453,9 @@ export function formatAuditMarkdown(report: McpAuditReport): string {
     `### ReelMCP Audit — ${status}`,
     '',
     `- **Total Upfront Tokens:** \`${report.totalEstimatedTokens}\`${report.maxTotalTokens !== undefined ? ` (budget: \`${report.maxTotalTokens}\`)` : ''}`,
+    ...(report.maxToolTokens !== undefined
+      ? [`- **Per-Tool Token Budget:** \`${report.maxToolTokens}\``]
+      : []),
     `- **Servers Audited:** ${report.servers.length}`,
     `- **High-Severity Findings:** ${report.findings.filter((f) => f.severity === 'high').length}`,
     '',
@@ -446,7 +473,7 @@ export function formatAuditMarkdown(report: McpAuditReport): string {
     lines.push('| :--- | :--- | :---: | :---: |');
     for (const t of report.topTools.slice(0, 10)) {
       lines.push(
-        `| \`${t.server}\` | \`${t.tool}\` | ${t.estimatedTokens} | ${t.hasReadOnlyHint || t.hasDestructiveHint ? 'yes' : 'missing'} |`,
+        `| \`${t.server}\` | \`${t.tool}\` | ${t.estimatedTokens} | ${t.hasReadOnlyHint || t.hasDestructiveHint || t.effectHint !== undefined ? 'yes' : 'missing'} |`,
       );
     }
   }

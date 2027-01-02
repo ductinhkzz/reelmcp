@@ -39,6 +39,14 @@ inputs:
     description: 'Optional maximum allowed net upfront context-window token increase during diff.'
     required: false
     default: ''
+  max-tool-token-delta:
+    description: 'Optional maximum allowed upfront context-window token increase per individual tool.'
+    required: false
+    default: ''
+  max-tool-tokens:
+    description: 'Optional maximum allowed upfront context-window tokens for any individual tool.'
+    required: false
+    default: ''
   strict-descriptions:
     description: 'Fail on any tool/resource/prompt description mutation ("true" or "false").'
     required: false
@@ -81,6 +89,8 @@ runs:
         INPUT_CONFIG: ${{ inputs.config }}
         INPUT_CANARIES: ${{ inputs.canaries }}
         INPUT_MAX_TOKEN_DELTA: ${{ inputs.max-token-delta }}
+        INPUT_MAX_TOOL_TOKEN_DELTA: ${{ inputs.max-tool-token-delta }}
+        INPUT_MAX_TOOL_TOKENS: ${{ inputs.max-tool-tokens }}
         INPUT_STRICT_DESCRIPTIONS: ${{ inputs.strict-descriptions }}
         INPUT_FAIL_ON_BREAKING: ${{ inputs.fail-on-breaking }}
         INPUT_SUMMARY: ${{ inputs.summary }}
@@ -101,6 +111,8 @@ runs:
           const failOnBreaking = (process.env.INPUT_FAIL_ON_BREAKING ?? "true").trim() === "true";
           const strictDescriptions = (process.env.INPUT_STRICT_DESCRIPTIONS ?? "false").trim() === "true";
           const maxTokenDeltaRaw = (process.env.INPUT_MAX_TOKEN_DELTA ?? "").trim();
+          const maxToolTokenDeltaRaw = (process.env.INPUT_MAX_TOOL_TOKEN_DELTA ?? "").trim();
+          const maxToolTokensRaw = (process.env.INPUT_MAX_TOOL_TOKENS ?? "").trim();
           const writeSummary = (process.env.INPUT_SUMMARY ?? "true").trim() === "true";
           const canariesEnv = process.env.INPUT_CANARIES ?? "";
           // Invoke npx-cli.js directly via node on Windows to avoid CVE-2024-27980 EINVAL on .cmd files.
@@ -119,6 +131,12 @@ runs:
 
           if (maxTokenDeltaRaw.length > 0 && !/^\d+$/.test(maxTokenDeltaRaw)) {
             throw new Error(`Invalid max-token-delta input: ${maxTokenDeltaRaw}`);
+          }
+          if (maxToolTokenDeltaRaw.length > 0 && !/^\d+$/.test(maxToolTokenDeltaRaw)) {
+            throw new Error(`Invalid max-tool-token-delta input: ${maxToolTokenDeltaRaw}`);
+          }
+          if (maxToolTokensRaw.length > 0 && !/^\d+$/.test(maxToolTokensRaw)) {
+            throw new Error(`Invalid max-tool-tokens input: ${maxToolTokensRaw}`);
           }
 
           const validCommands = new Map([
@@ -155,6 +173,12 @@ runs:
             }
             if (maxTokenDeltaRaw.length > 0) {
               checkArgs.push("--max-token-delta", maxTokenDeltaRaw);
+            }
+            if (maxToolTokenDeltaRaw.length > 0) {
+              checkArgs.push("--max-tool-token-delta", maxToolTokenDeltaRaw);
+            }
+            if (maxToolTokensRaw.length > 0) {
+              checkArgs.push("--max-tool-tokens", maxToolTokensRaw);
             }
             if (strictDescriptions) {
               checkArgs.push("--strict-descriptions");
@@ -216,6 +240,12 @@ runs:
             const commonDiffArgs = ["--yes", pkgSpec, "diff", "--base", baseTape, "--candidate", tape, "--no-fail-on-breaking"];
             if (maxTokenDeltaRaw.length > 0) {
               commonDiffArgs.push("--max-token-delta", maxTokenDeltaRaw);
+            }
+            if (maxToolTokenDeltaRaw.length > 0) {
+              commonDiffArgs.push("--max-tool-token-delta", maxToolTokenDeltaRaw);
+            }
+            if (maxToolTokensRaw.length > 0) {
+              commonDiffArgs.push("--max-tool-tokens", maxToolTokensRaw);
             }
             if (strictDescriptions) {
               commonDiffArgs.push("--strict-descriptions");

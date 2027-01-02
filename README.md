@@ -49,50 +49,76 @@ pnpm install && pnpm run demo:all
 
 ## Why ReelMCP vs. Alternatives?
 
-| Capability                                                           | Vitest + SDK `InMemoryTransport` | Official MCP Inspector (`--cli`) | MSW / Polly.js / WireMock | Promptfoo / `mcp-eval` | `devhelmhq/mcp-recorder` |                  **`@ghost-alpha/reelmcp`**                  |
-| :------------------------------------------------------------------- | :------------------------------: | :------------------------------: | :-----------------------: | :--------------------: | :----------------------: | :----------------------------------------------------------: |
-| Zero-network MCP `stdio` + Streamable HTTP record/replay             |           Manual stubs           |                No                |         HTTP only         |      Live/mocked       |           Yes            | **Yes** _(auth headers + `Mcp-Session-Id` + streaming SSE)_  |
-| Redaction-aware offline round-trip replay                            |              Manual              |                No                |       Manual hooks        |           No           |      Explicit regex      |         **Yes** _(HMAC parity & template fallback)_          |
-| RFC-6901 cycle-safe contravariant/covariant JSON Schema diff         |                No                |                No                |            No             |           No           |         Partial          |  **Yes** _(incl. `outputSchema` bounds & `$ref` siblings)_   |
-| 3-layer redaction + `raw`/`url`/`base64`/`base64url` canary CI gate  |                No                |                No                |       Manual hooks        |           No           |      Env/regex only      | **Yes** _(scans keys, nested JSON, `session` & `telemetry`)_ |
-| Seeded deterministic 7-fault MCP chaos + Agent Loop Guard (`-32009`) |              Manual              |                No                |      Partial (HTTP)       |           No           |            No            |      **Yes** _(all 7 faults in HTTP, stdio & harness)_       |
-| Context-window token-bloat & rug-pull description poisoning gate     |                No                |                No                |            No             |        Partial         |            No            |    **Yes** (`--max-token-delta`, `--strict-descriptions`)    |
+| Capability                                                           | Vitest + SDK `InMemoryTransport` | Official MCP Inspector (`--cli`) | MSW / Polly.js / WireMock | Promptfoo / `mcp-eval` | `devhelmhq/mcp-recorder` |                                      **`@ghost-alpha/reelmcp`**                                       |
+| :------------------------------------------------------------------- | :------------------------------: | :------------------------------: | :-----------------------: | :--------------------: | :----------------------: | :---------------------------------------------------------------------------------------------------: |
+| Zero-network MCP `stdio` + Streamable HTTP record/replay             |           Manual stubs           |                No                |         HTTP only         |      Live/mocked       |           Yes            |                      **Yes** _(auth headers + `Mcp-Session-Id` + streaming SSE)_                      |
+| Redaction-aware offline round-trip replay                            |              Manual              |                No                |       Manual hooks        |           No           |      Explicit regex      |                              **Yes** _(HMAC parity & template fallback)_                              |
+| RFC-6901 cycle-safe contravariant/covariant JSON Schema diff         |                No                |                No                |            No             |           No           |         Partial          |                       **Yes** _(incl. `outputSchema` bounds & `$ref` siblings)_                       |
+| 3-layer redaction + `raw`/`url`/`base64`/`base64url` canary CI gate  |                No                |                No                |       Manual hooks        |           No           |      Env/regex only      |                     **Yes** _(scans keys, nested JSON, `session` & `telemetry`)_                      |
+| Seeded deterministic 7-fault MCP chaos + Agent Loop Guard (`-32009`) |              Manual              |                No                |      Partial (HTTP)       |           No           |            No            |                           **Yes** _(all 7 faults in HTTP, stdio & harness)_                           |
+| Context-window token-bloat & rug-pull description poisoning gate     |                No                |                No                |            No             |        Partial         |            No            | **Yes** (`--max-token-delta`, `--max-tool-token-delta`, `--max-tool-tokens`, `--strict-descriptions`) |
 
 ## Core CLI Commands
 
 ```bash
 # Audit project-local MCP configs (add --global to include Claude Desktop / global Cursor)
-reelmcp audit --max-tokens 15000 --format markdown
+reelmcp audit --max-tokens 15000 --max-tool-tokens 1200 --format markdown
 
 # Lock canonical capability snapshots (stdio or remote Streamable HTTP at any endpoint URL)
 reelmcp lock --out ./reelmcp.lock.json
 reelmcp lock --url https://mcp.example.com/custom --header-env "Authorization=MCP_TOKEN" --out ./reelmcp.lock.json
 
-# Gate PR upgrades against breaking RFC-6901 schema drift, token bloat & description rug pulls
-reelmcp check --lock ./reelmcp.lock.json --max-token-delta 500 --strict-descriptions
+# Gate PR upgrades against breaking RFC-6901 schema drift, per-tool & total token bloat, and description rug pulls
+# Also tracks MCP/WebMCP annotation regressions (readOnlyHint, destructiveHint, idempotentHint, openWorldHint, effectHint)
+reelmcp check --lock ./reelmcp.lock.json --max-token-delta 500 --max-tool-token-delta 200 --max-tool-tokens 1200 --strict-descriptions
 
 # Snapshot capabilities from a live stdio OR Streamable HTTP MCP server
 reelmcp snapshot --out ./baseline.mcp-tape.json -- node ./server.mjs
 reelmcp snapshot --out ./remote.mcp-tape.json --url https://mcp.example.com/mcp --header-env "Authorization=MCP_TOKEN"
 
 # Record a live stdio or authenticated Streamable HTTP session (redacted in memory, 0o600 atomic write)
-reelmcp record --out ./session.mcp-tape.json --zero-telemetry -- node ./server.mjs
+reelmcp record --out ./session.mcp-tape.json --ignore-arg arguments.ts --ignore-arg arguments.requestId --zero-telemetry -- node ./server.mjs
 reelmcp record --out ./session.mcp-tape.json --upstream http://127.0.0.1:8080/mcp
 
 # Verify SHA-256 digest, residual secrets, and encoded canary leaks (exit 2 on failure)
 reelmcp verify --tape ./session.mcp-tape.json --canary "$SECRET_CANARY"
 
-# Replay offline with deterministic seeded chaos + agent retry-loop guard (-32009)
+# Replay offline with ignored dynamic args, deterministic seeded chaos + agent retry-loop guard (-32009)
 reelmcp replay --tape ./session.mcp-tape.json --transport http --port 4000 \
+  --ignore-arg arguments.ts --ignore-arg arguments.requestId \
   --chaos-config ./chaos.json --max-identical-calls 3
 
 # CI contract + token-budget + rug-pull description gate (exit 3 on breaking)
 reelmcp diff --base ./v1.mcp-tape.json --candidate ./v2.mcp-tape.json \
-  --format markdown --max-token-delta 500
+  --format markdown --max-token-delta 500 --max-tool-token-delta 200 --max-tool-tokens 1200
 
 # Hardened loopback Studio (Waterfall + Canary + Schema Diff + Chaos Sandbox)
 reelmcp studio --tape ./v2.mcp-tape.json --base ./v1.mcp-tape.json --port 4343
 ```
+
+### Handling Dynamic Arguments in Replay (`--ignore-arg` & Match Modes)
+
+When `tools/call` payloads contain volatile fields such as timestamps, nonces, or generated request IDs, `ReplayMatcher` strips dot-delimited volatile paths before computing the canonical RFC-8785 match key (traversing nested objects and arrays automatically; wildcards like JSONPath `$..id` are not currently used):
+
+```bash
+# CLI (supported on both record and replay)
+reelmcp replay --tape ./session.mcp-tape.json --ignore-arg arguments.ts --ignore-arg arguments.requestId
+```
+
+```ts
+// SDK
+new ReplayMatcher(tape, {
+  matchMode: 'canonical-args',
+  ignoreArgPaths: ['arguments.ts', 'arguments.requestId'],
+});
+```
+
+| Match Mode       | `ignoreArgPaths` | Behavior                                                                                       |
+| :--------------- | :--------------: | :--------------------------------------------------------------------------------------------- |
+| `canonical-args` |       Yes        | Default. Sorts keys (RFC-8785), strips configured volatile dot-paths, and matches by key.      |
+| `exact`          |        No        | Strict canonical parameter equality with no ignored fields.                                    |
+| `fuzzy-subset`   |       N/A        | Recorded params must be a deep subset of live params (useful when clients add dynamic fields). |
+| `sequence`       |       N/A        | Replays recorded exchanges strictly in call order regardless of incoming request parameters.   |
 
 ## GitHub Action
 
@@ -105,6 +131,8 @@ Install globally or run via `npx @ghost-alpha/reelmcp`, or drop **`ReelMCP Verif
     command: check
     lockfile: ./reelmcp.lock.json
     max-token-delta: '500'
+    max-tool-token-delta: '200'
+    max-tool-tokens: '1200'
     strict-descriptions: 'true'
 
 - name: Verify & Diff MCP Tape
@@ -114,6 +142,8 @@ Install globally or run via `npx @ghost-alpha/reelmcp`, or drop **`ReelMCP Verif
     base-tape: ./tapes/baseline.mcp-tape.json
     tape: ./tapes/candidate.mcp-tape.json
     max-token-delta: '500'
+    max-tool-token-delta: '200'
+    max-tool-tokens: '1200'
     canaries: ${{ secrets.REELMCP_CANARIES }}
 ```
 
